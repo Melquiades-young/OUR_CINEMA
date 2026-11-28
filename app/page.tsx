@@ -75,6 +75,7 @@ export default function Home() {
   const [allowed, setAllowed] = useState(false);
 
   const [nickname, setNickname] = useState("");
+  const [memberId, setMemberId] = useState("");
   const [nameInput, setNameInput] = useState("");
   const [passInput, setPassInput] = useState("");
 
@@ -134,10 +135,13 @@ export default function Home() {
           });
 
           if (r.ok) {
-            const j = await r.json();
-            setNickname(j.nickname || savedName || "");
-            setAllowed(true); // 電影由下面的 allowed effect 統一載入
-          }
+  const j = await r.json();
+
+  setNickname(j.nickname || savedName || "");
+  setMemberId(j.user_id || "");
+
+  setAllowed(true);
+}
         }
       } catch (err) {
         console.error("初始化登入狀態失敗：", err);
@@ -196,9 +200,23 @@ if (!data.session) {
 
       localStorage.setItem("oc-nickname", j.nickname);
 
-      setNickname(j.nickname);
-      setPassInput("");
-      setAllowed(true); // 觸發 allowed effect 載入電影
+// 重新获取当前登录成员的 ID
+const meResponse = await fetch("/api/me", {
+  headers: {
+    Authorization: `Bearer ${data.session?.access_token}`,
+  },
+});
+
+if (meResponse.ok) {
+  const me = await meResponse.json();
+  setMemberId(me.user_id || "");
+} else {
+  setMemberId("");
+}
+
+setNickname(j.nickname);
+setPassInput("");
+setAllowed(true); // 觸發 allowed effect 載入電影
     } catch (err: unknown) {
       setMessage(err instanceof Error ? err.message : "進入失敗");
     } finally {
@@ -486,6 +504,7 @@ if (!data.session) {
     setFilms([]);
     setFilmsLoading(true);
     setNickname("");
+    setMemberId("");
     setNameInput("");
     setPassInput("");
     setQuery("");
@@ -600,9 +619,21 @@ if (!ready) {
         </div>
 
         <div className="top-actions">
-          <span className="muted" style={{ fontSize: 13 }}>
-            {nickname}
-          </span>
+  <Link
+    href={memberId ? `/members/${memberId}` : "#"}
+    className="member-name-link"
+    style={{
+      fontSize: 13,
+      textDecoration: "none",
+      cursor: memberId ? "pointer" : "default",
+    }}
+    aria-label="进入个人主页"
+    onClick={(e) => {
+      if (!memberId) e.preventDefault();
+    }}
+  >
+    {nickname}
+  </Link>
 
           <button className="btn" onClick={switchTheme} aria-label="切換主題">
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
