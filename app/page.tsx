@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   Moon,
   Sun,
@@ -13,9 +13,13 @@ import {
   LogOut,
   Pencil,
   Trash2,
-  Star,
 } from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
+import {
+  detailCache,
+  filmsStore,
+  prefetchDetail,
+} from "@/lib/films-cache";
 import type { Film } from "@/lib/types";
 
 const imageBase =
@@ -56,6 +60,10 @@ const emptyForm: FilmForm = {
   runtime: "",
 };
 
+function posterUrl(path: string) {
+  return path.startsWith("http") ? path : imageBase + path;
+}
+
 export default function Home() {
   const [ready, setReady] = useState(false);
   const [allowed, setAllowed] = useState(false);
@@ -64,7 +72,11 @@ export default function Home() {
   const [nameInput, setNameInput] = useState("");
   const [passInput, setPassInput] = useState("");
 
-  const [films, setFilms] = useState<Film[]>([]);
+  // 列表快取放在共用模組，詳情頁返回時可立即顯示
+  const [films, setFilms] = useState<Film[]>(filmsStore.list);
+  const [filmsLoading, setFilmsLoading] = useState(
+    filmsStore.list.length === 0
+  );
   const [query, setQuery] = useState("");
 
   const [view, setView] = useState<"grid" | "table">("grid");
@@ -83,9 +95,14 @@ export default function Home() {
   const [tmdbBusy, setTmdbBusy] = useState(false);
   const [selectedMovie, setSelectedMovie] = useState<number | null>(null);
 
-  const supabase = supabaseBrowser();
+  const supabase = useMemo(() => supabaseBrowser(), []);
 
-  // 初始化主题、昵称和登录状态
+  // films 一有變化就同步到共用快取
+  useEffect(() => {
+    filmsStore.list = films;
+  }, [films]);
+
+  // 初始化主題、昵稱和登入狀態
   useEffect(() => {
     const savedTheme = localStorage.getItem("oc-theme") || "dark";
 
@@ -99,27 +116,40 @@ export default function Home() {
     }
 
     (async () => {
-      const { data } = await supabase.auth.getSession();
+      try {
+        const { data } = await supabase.auth.getSession();
 
-      if (data.session?.user) {
-        const r = await fetch("/api/me", {
-          headers: {
-            Authorization: `Bearer ${data.session.access_token}`,
-          },
-        });
+        if (data.session?.user) {
+          const r = await fetch("/api/me", {
+            headers: {
+              Authorization: `Bearer ${data.session.access_token}`,
+            },
+          });
 
-        if (r.ok) {
-          const j = await r.json();
-          setAllowed(true);
-          setNickname(j.nickname || savedName || "");
+          if (r.ok) {
+            const j = await r.json();
+            setNickname(j.nickname || savedName || "");
+            setAllowed(true); // 電影由下面的 allowed effect 統一載入
+          }
         }
+      } catch (err) {
+        console.error("初始化登入狀態失敗：", err);
+      } finally {
+        setReady(true);
       }
-
-      setReady(true);
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 登录
+  // 只要處於已登入狀態（刷新頁面、手動登入、從詳情頁返回）就載入電影
+  useEffect(() => {
+    if (allowed) {
+      loadFilms();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowed]);
+
+  // 登入
   async function enter(e: React.FormEvent) {
     e.preventDefault();
 
@@ -146,59 +176,71 @@ export default function Home() {
       const j = await r.json();
 
       if (!r.ok) {
-        throw new Error(j.error || "无法进入俱乐部");
+        throw new Error(j.error || "無法進入俱樂部");
       }
 
       localStorage.setItem("oc-nickname", j.nickname);
 
       setNickname(j.nickname);
-      setAllowed(true);
       setPassInput("");
-
-      await loadFilms();
+      setAllowed(true); // 觸發 allowed effect 載入電影
     } catch (err: unknown) {
-      setMessage(
-        err instanceof Error ? err.message : "进入失败"
-      );
+      setMessage(err instanceof Error ? err.message : "進入失敗");
     } finally {
       setBusy(false);
     }
   }
 
-  // 获取登录凭证
- async function authHeaders(): Promise<Record<string, string>> {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  // 獲取登入憑證
+  async function authHeaders(): Promise<Record<string, string>> {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
 
-  if (!session?.access_token) {
-    return {};
+    if (!session?.access_token) {
+      return {};
+    }
+
+    return {
+      Authorization: `Bearer ${session.access_token}`,
+    };
   }
 
-  return {
-    Authorization: `Bearer ${session.access_token}`,
-  };
-}
-
-  // 加载电影
+  // 載入電影：有快取時背景刷新（不顯示 loading），沒快取才顯示載入畫面
   async function loadFilms() {
-    const r = await fetch("/api/films", {
-      headers: await authHeaders(),
-    });
+    if (filmsStore.list.length === 0) {
+      setFilmsLoading(true);
+    }
 
-    if (r.ok) {
+    try {
+      const r = await fetch("/api/films", {
+        headers: await authHeaders(),
+      });
+
+      // 憑證失效：回到登入頁
+      if (r.status === 401 || r.status === 403) {
+        setAllowed(false);
+        setFilms([]);
+        setMessage("登入已失效，請重新進入俱樂部。");
+        return;
+      }
+
+      if (!r.ok) {
+        throw new Error("電影庫加載失敗");
+      }
+
       const j = await r.json();
       setFilms(j.films || []);
+      setMessage("");
+    } catch (err) {
+      console.error("加載電影庫失敗：", err);
+      setMessage("電影庫加載失敗，請刷新頁面重試。");
+    } finally {
+      setFilmsLoading(false);
     }
   }
 
-  useEffect(() => {
-    if (allowed) {
-      loadFilms();
-    }
-  }, [allowed]);
-
-  // TMDB 搜索：输入停止 350ms 后自动搜索
+  // TMDB 搜索：輸入停止 350ms 後自動搜索
   useEffect(() => {
     const keyword = tmdbQuery.trim();
 
@@ -221,13 +263,13 @@ export default function Home() {
         const j = await r.json();
 
         if (!r.ok) {
-          throw new Error(j.error || "TMDB 搜索失败");
+          throw new Error(j.error || "TMDB 搜索失敗");
         }
 
         if (!cancelled) {
           setTmdbResults(j.results || []);
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) {
           setTmdbResults([]);
         }
@@ -244,7 +286,7 @@ export default function Home() {
     };
   }, [tmdbQuery, showAdd]);
 
-  // 选择 TMDB 电影，获取详细资料
+  // 選擇 TMDB 電影，獲取詳細資料
   async function selectTMDBMovie(movie: TMDBResult) {
     setSelectedMovie(movie.id);
     setMessage("");
@@ -254,15 +296,14 @@ export default function Home() {
       const j = await r.json();
 
       if (!r.ok) {
-        throw new Error(j.error || "获取电影详情失败");
+        throw new Error(j.error || "獲取電影詳情失敗");
       }
 
       const detail = j.movie || j.details || j;
 
       setForm({
         title: detail.title || movie.title || "",
-        original_title:
-          detail.original_title || movie.original_title || "",
+        original_title: detail.original_title || movie.original_title || "",
         year: detail.year
           ? String(detail.year)
           : movie.release_date?.slice(0, 4) || "",
@@ -271,23 +312,19 @@ export default function Home() {
         overview: detail.overview || movie.overview || "",
         director: detail.director || "",
         country: detail.country || "",
-        runtime: detail.runtime
-          ? String(detail.runtime)
-          : "",
+        runtime: detail.runtime ? String(detail.runtime) : "",
       });
 
       setTmdbQuery("");
       setTmdbResults([]);
     } catch (err: unknown) {
-      setMessage(
-        err instanceof Error ? err.message : "获取电影详情失败"
-      );
+      setMessage(err instanceof Error ? err.message : "獲取電影詳情失敗");
     } finally {
       setSelectedMovie(null);
     }
   }
 
-  // 打开新增窗口
+  // 打開新增視窗
   function openAdd() {
     setEditingFilm(null);
     setForm(emptyForm);
@@ -297,7 +334,7 @@ export default function Home() {
     setShowAdd(true);
   }
 
-  // 打开编辑窗口
+  // 打開編輯視窗
   function openEdit(film: Film) {
     setEditingFilm(film);
 
@@ -319,7 +356,17 @@ export default function Home() {
     setShowAdd(true);
   }
 
-  // 新增或更新电影
+  // 關閉新增 / 編輯視窗
+  function closeModal() {
+    setShowAdd(false);
+    setEditingFilm(null);
+    setForm(emptyForm);
+    setTmdbQuery("");
+    setTmdbResults([]);
+    setMessage("");
+  }
+
+  // 新增或更新電影
   async function saveFilm(e: React.FormEvent) {
     e.preventDefault();
 
@@ -334,60 +381,46 @@ export default function Home() {
         runtime: form.runtime ? Number(form.runtime) : null,
       };
 
-      const isEditing = !!editingFilm;
+      const target = editingFilm;
 
-      const r = await fetch(
-        isEditing
-          ? `/api/films/${editingFilm.id}`
-          : "/api/films",
-        {
-          method: isEditing ? "PATCH" : "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(await authHeaders()),
-          },
-          body: JSON.stringify(payload),
-        }
-      );
+      const r = await fetch(target ? `/api/films/${target.id}` : "/api/films", {
+        method: target ? "PATCH" : "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(await authHeaders()),
+        },
+        body: JSON.stringify(payload),
+      });
 
       const j = await r.json();
 
       if (!r.ok) {
-        throw new Error(j.error || "保存失败");
+        throw new Error(j.error || "保存失敗");
       }
 
-      if (isEditing) {
+      if (target) {
+        // 電影資料已改動，讓該電影的詳情快取失效
+        detailCache.delete(String(target.id));
+
         setFilms((current) =>
-          current.map((film) =>
-            film.id === editingFilm.id
-              ? j.film
-              : film
-            )
-          );
-        } else {
-            setFilms((current) => [
-              j.film,
-               ...current,
-              ]);
+          current.map((film) => (film.id === target.id ? j.film : film))
+        );
+      } else {
+        setFilms((current) => [j.film, ...current]);
       }
 
-      setShowAdd(false);
-      setEditingFilm(null);
-      setForm(emptyForm);
-      setTmdbQuery("");
+      closeModal();
     } catch (err: unknown) {
-      setMessage(
-        err instanceof Error ? err.message : "保存失败"
-      );
+      setMessage(err instanceof Error ? err.message : "保存失敗");
     } finally {
       setBusy(false);
     }
   }
 
-  // 删除电影
+  // 刪除電影
   async function deleteFilm(film: Film) {
     const confirmed = window.confirm(
-      `确定删除《${film.title}》吗？\n\n删除后，与这部电影关联的评分、观影记录、投票选项和评论等数据也可能被一并删除。此操作无法撤销。`
+      `確定刪除《${film.title}》嗎？\n\n刪除後，與這部電影關聯的評分、觀影記錄、投票選項和評論等數據也可能被一併刪除。此操作無法撤銷。`
     );
 
     if (!confirmed) return;
@@ -403,20 +436,17 @@ export default function Home() {
       const j = await r.json();
 
       if (!r.ok) {
-        throw new Error(j.error || "删除失败");
+        throw new Error(j.error || "刪除失敗");
       }
 
-      setFilms((current) =>
-        current.filter((item) => item.id !== film.id)
-      );
+      detailCache.delete(String(film.id));
+      setFilms((current) => current.filter((item) => item.id !== film.id));
     } catch (err: unknown) {
-      setMessage(
-        err instanceof Error ? err.message : "删除失败"
-      );
+      setMessage(err instanceof Error ? err.message : "刪除失敗");
     }
   }
 
-  // 切换主题
+  // 切換主題
   function switchTheme() {
     const next = theme === "dark" ? "light" : "dark";
 
@@ -425,26 +455,38 @@ export default function Home() {
     document.documentElement.dataset.theme = next;
   }
 
-  // 退出
+  // 退出：清空所有與帳號相關的狀態，避免換帳號後殘留
   async function logout() {
     await supabase.auth.signOut();
 
     localStorage.removeItem("oc-nickname");
 
+    filmsStore.list = [];
+    detailCache.clear();
+
     setAllowed(false);
     setFilms([]);
+    setFilmsLoading(true);
+    setNickname("");
+    setNameInput("");
+    setPassInput("");
+    setQuery("");
+    setMessage("");
+    closeModal();
   }
 
   // 本地搜索
-  const filtered = useMemo(
-    () =>
-      films.filter((f) =>
-        `${f.title} ${f.original_title || ""} ${f.director || ""}`
-          .toLowerCase()
-          .includes(query.toLowerCase())
-      ),
-    [films, query]
-  );
+  const filtered = useMemo(() => {
+    const keyword = query.trim().toLowerCase();
+
+    if (!keyword) return films;
+
+    return films.filter((f) =>
+      `${f.title} ${f.original_title || ""} ${f.director || ""}`
+        .toLowerCase()
+        .includes(keyword)
+    );
+  }, [films, query]);
 
   if (!ready) {
     return (
@@ -454,7 +496,7 @@ export default function Home() {
     );
   }
 
-  // 登录页面
+  // 登入頁面
   if (!allowed) {
     return (
       <main className="login-wrap">
@@ -466,13 +508,13 @@ export default function Home() {
           <p>
             A little place for films, friends and memories.
             <br />
-            输入俱乐部密码与昵称，进入我们的私人电影空间。
+            輸入俱樂部密碼與昵稱，進入我們的私人電影空間。
           </p>
 
           <input
             className="field"
             type="password"
-            placeholder="俱乐部共享密码"
+            placeholder="俱樂部共享密碼"
             value={passInput}
             onChange={(e) => setPassInput(e.target.value)}
             required
@@ -480,7 +522,7 @@ export default function Home() {
 
           <input
             className="field"
-            placeholder="你的昵称"
+            placeholder="你的昵稱"
             maxLength={32}
             value={nameInput}
             onChange={(e) => setNameInput(e.target.value)}
@@ -490,18 +532,16 @@ export default function Home() {
           {message && <div className="notice">{message}</div>}
 
           <button className="btn primary" disabled={busy}>
-            {busy ? "正在进入…" : "ENTER THE CLUB ↗"}
+            {busy ? "正在進入…" : "ENTER THE CLUB ↗"}
           </button>
 
-          <div className="eyebrow">
-            PRIVATE · INVITATION ONLY
-          </div>
+          <div className="eyebrow">PRIVATE · INVITATION ONLY</div>
         </form>
       </main>
     );
   }
 
-  // 电影资料馆
+  // 電影資料館
   return (
     <main className="shell">
       <header className="topbar">
@@ -515,23 +555,11 @@ export default function Home() {
             {nickname}
           </span>
 
-          <button
-            className="btn"
-            onClick={switchTheme}
-            aria-label="切换主题"
-          >
-            {theme === "dark" ? (
-              <Sun size={16} />
-            ) : (
-              <Moon size={16} />
-            )}
+          <button className="btn" onClick={switchTheme} aria-label="切換主題">
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
-          <button
-            className="btn"
-            onClick={logout}
-            title="退出"
-          >
+          <button className="btn" onClick={logout} title="退出">
             <LogOut size={16} />
           </button>
         </div>
@@ -548,8 +576,8 @@ export default function Home() {
           </h1>
 
           <p>
-            一座属于朋友们的私人电影资料馆。收藏想看的电影，
-            记录看过的故事，也留下每个人不同的感受。
+            一座屬於朋友們的私人電影資料館。收藏想看的電影，
+            記錄看過的故事，也留下每個人不同的感受。
           </p>
         </div>
 
@@ -574,16 +602,14 @@ export default function Home() {
             </span>
           </div>
 
-          <div style={{ fontSize: 13 }}>
-            每一部电影，都是一次相遇。
-          </div>
+          <div style={{ fontSize: 13 }}>每一部電影，都是一次相遇。</div>
         </div>
       </section>
 
       <div className="section-head">
         <div>
           <div className="eyebrow">THE LIBRARY</div>
-          <h2>电影收藏</h2>
+          <h2>電影收藏</h2>
         </div>
 
         <button className="btn primary" onClick={openAdd}>
@@ -594,7 +620,7 @@ export default function Home() {
               marginRight: 6,
             }}
           />
-          添加电影
+          添加電影
         </button>
       </div>
 
@@ -613,7 +639,7 @@ export default function Home() {
           <input
             className="field"
             style={{ paddingLeft: 38 }}
-            placeholder="搜索电影、导演…"
+            placeholder="搜索電影、導演…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -623,6 +649,7 @@ export default function Home() {
           <button
             className={`tab ${view === "grid" ? "active" : ""}`}
             onClick={() => setView("grid")}
+            aria-label="網格視圖"
           >
             <LayoutGrid size={16} />
           </button>
@@ -630,48 +657,62 @@ export default function Home() {
           <button
             className={`tab ${view === "table" ? "active" : ""}`}
             onClick={() => setView("table")}
+            aria-label="列表視圖"
           >
             <List size={16} />
           </button>
         </div>
       </div>
 
-      {message && !showAdd && (
-        <div className="notice">{message}</div>
-      )}
+      {message && !showAdd && <div className="notice">{message}</div>}
 
-      {filtered.length === 0 ? (
+      {filmsLoading && films.length === 0 ? (
         <div className="empty">
           <Clapperboard size={28} />
-
+          <p>正在加載電影收藏…</p>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="empty">
+          <Clapperboard size={28} />
           <p>
             {films.length === 0
-              ? "电影库还空着。添加第一部电影，开启你们的收藏。"
-              : "没有找到匹配的电影。"}
+              ? "電影庫還空著。添加第一部電影，開啟你們的收藏。"
+              : "沒有找到匹配的電影。"}
           </p>
         </div>
       ) : view === "grid" ? (
         <div className="poster-grid">
           {filtered.map((f) => (
             <article className="film-card" key={f.id}>
-              <div className="poster">
-                {f.poster_path ? (
-                  <img
-                    src={
-                      f.poster_path.startsWith("http")
-                        ? f.poster_path
-                        : imageBase + f.poster_path
-                    }
-                    alt={f.title}
-                  />
-                ) : (
-                  <div className="poster-placeholder">OC</div>
-                )}
-              </div>
+              <Link
+                href={`/films/${f.id}`}
+                onMouseEnter={() => prefetchDetail(String(f.id))}
+                onTouchStart={() => prefetchDetail(String(f.id))}
+                style={{
+                  display: "block",
+                  textDecoration: "none",
+                  color: "inherit",
+                }}
+              >
+                <div className="poster">
+                  {f.poster_path ? (
+                    <img src={posterUrl(f.poster_path)} alt={f.title} />
+                  ) : (
+                    <div className="poster-placeholder">OC</div>
+                  )}
+                </div>
+              </Link>
 
-              <div className="film-title" title={f.title}>
-                {f.title}
-              </div>
+              <Link
+                href={`/films/${f.id}`}
+                onMouseEnter={() => prefetchDetail(String(f.id))}
+                onTouchStart={() => prefetchDetail(String(f.id))}
+                style={{ textDecoration: "none", color: "inherit" }}
+              >
+                <div className="film-title" title={f.title}>
+                  {f.title}
+                </div>
+              </Link>
 
               <div className="film-meta">
                 {f.year || "年份未知"}
@@ -679,52 +720,49 @@ export default function Home() {
               </div>
 
               {f.director && (
-                <div
-                  className="film-meta"
-                  style={{ marginTop: 4 }}
-                >
-                  导演：{f.director}
+                <div className="film-meta" style={{ marginTop: 4 }}>
+                  導演：{f.director}
                 </div>
               )}
 
               {f.runtime && (
                 <div className="film-meta" style={{ marginTop: 4 }}>
-                  {f.runtime} 分钟
+                  {f.runtime} 分鐘
                 </div>
               )}
 
               {(f.can_edit || f.can_delete) && (
-  <div
-    style={{
-      display: "flex",
-      gap: 8,
-      marginTop: 12,
-    }}
-  >
-    {f.can_edit && (
-      <button
-        className="btn"
-        style={{ flex: 1, justifyContent: "center" }}
-        onClick={() => openEdit(f)}
-        title="编辑电影"
-      >
-        <Pencil size={14} />
-        编辑
-      </button>
-    )}
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    marginTop: 12,
+                  }}
+                >
+                  {f.can_edit && (
+                    <button
+                      className="btn"
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={() => openEdit(f)}
+                      title="編輯電影"
+                    >
+                      <Pencil size={14} />
+                      編輯
+                    </button>
+                  )}
 
-    {f.can_delete && (
-      <button
-        className="btn"
-        style={{ justifyContent: "center" }}
-        onClick={() => deleteFilm(f)}
-        title="删除电影"
-      >
-        <Trash2 size={14} />
-      </button>
-    )}
-  </div>
-)}
+                  {f.can_delete && (
+                    <button
+                      className="btn"
+                      style={{ justifyContent: "center" }}
+                      onClick={() => deleteFilm(f)}
+                      title="刪除電影"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
             </article>
           ))}
         </div>
@@ -733,11 +771,11 @@ export default function Home() {
           <table>
             <thead>
               <tr>
-                <th>电影</th>
+                <th>電影</th>
                 <th>年份</th>
-                <th>导演</th>
-                <th>国家 / 地区</th>
-                <th>添加时间</th>
+                <th>導演</th>
+                <th>國家 / 地區</th>
+                <th>添加時間</th>
                 <th>管理</th>
               </tr>
             </thead>
@@ -745,42 +783,47 @@ export default function Home() {
             <tbody>
               {filtered.map((f) => (
                 <tr key={f.id}>
-                  <td>{f.title}</td>
+                  <td>
+                    <Link
+                      href={`/films/${f.id}`}
+                      onMouseEnter={() => prefetchDetail(String(f.id))}
+                      onTouchStart={() => prefetchDetail(String(f.id))}
+                      style={{ color: "inherit", textDecoration: "none" }}
+                    >
+                      {f.title}
+                    </Link>
+                  </td>
                   <td>{f.year || "—"}</td>
                   <td>{f.director || "—"}</td>
                   <td>{f.country || "—"}</td>
+                  <td>{new Date(f.created_at).toLocaleDateString("zh-CN")}</td>
+
                   <td>
-                    {new Date(f.created_at).toLocaleDateString(
-                      "zh-CN"
+                    {f.can_edit || f.can_delete ? (
+                      <div style={{ display: "flex", gap: 8 }}>
+                        {f.can_edit && (
+                          <button
+                            className="btn"
+                            onClick={() => openEdit(f)}
+                            title="編輯"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                        )}
+
+                        {f.can_delete && (
+                          <button
+                            className="btn"
+                            onClick={() => deleteFilm(f)}
+                            title="刪除"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      "—"
                     )}
-                  </td>
-
-                  <td>
-                    {(f.can_edit || f.can_delete) ? (
-  <div style={{ display: "flex", gap: 8 }}>
-    {f.can_edit && (
-      <button
-        className="btn"
-        onClick={() => openEdit(f)}
-        title="编辑"
-      >
-        <Pencil size={14} />
-      </button>
-    )}
-
-    {f.can_delete && (
-      <button
-        className="btn"
-        onClick={() => deleteFilm(f)}
-        title="删除"
-      >
-        <Trash2 size={14} />
-      </button>
-    )}
-  </div>
-) : (
-  "—"
-)}
                   </td>
                 </tr>
               ))}
@@ -794,13 +837,13 @@ export default function Home() {
         <span>MADE FOR FRIENDS, KEPT FOR MEMORIES</span>
       </footer>
 
-      {/* 新增 / 编辑电影窗口 */}
+      {/* 新增 / 編輯電影視窗 */}
       {showAdd && (
         <div
           className="modal-backdrop"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
-              setShowAdd(false);
+              closeModal();
             }
           }}
         >
@@ -809,36 +852,23 @@ export default function Home() {
             onSubmit={saveFilm}
             style={{ maxHeight: "88vh", overflowY: "auto" }}
           >
-            <div
-              className="section-head"
-              style={{ margin: "0 0 5px" }}
-            >
+            <div className="section-head" style={{ margin: "0 0 5px" }}>
               <div>
                 <div className="eyebrow">
-                  {editingFilm
-                    ? "EDIT THE ARCHIVE"
-                    : "ADD TO THE ARCHIVE"}
+                  {editingFilm ? "EDIT THE ARCHIVE" : "ADD TO THE ARCHIVE"}
                 </div>
 
-                <h2>
-                  {editingFilm ? "编辑电影资料" : "添加一部电影"}
-                </h2>
+                <h2>{editingFilm ? "編輯電影資料" : "添加一部電影"}</h2>
               </div>
 
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setShowAdd(false)}
-              >
+              <button type="button" className="btn" onClick={closeModal}>
                 ✕
               </button>
             </div>
 
             {/* TMDB 搜索 */}
             <div className="stack" style={{ gap: 8 }}>
-              <div className="eyebrow">
-                SEARCH TMDB · 自动获取电影资料
-              </div>
+              <div className="eyebrow">SEARCH TMDB · 自動獲取電影資料</div>
 
               <div style={{ position: "relative" }}>
                 <Search
@@ -854,7 +884,7 @@ export default function Home() {
                 <input
                   className="field"
                   style={{ paddingLeft: 38 }}
-                  placeholder="输入电影名称，例如 Inception / 盗梦空间"
+                  placeholder="輸入電影名稱，例如 Inception / 盜夢空間"
                   value={tmdbQuery}
                   onChange={(e) => setTmdbQuery(e.target.value)}
                 />
@@ -953,8 +983,7 @@ export default function Home() {
                                 marginTop: 4,
                               }}
                             >
-                              {movie.release_date?.slice(0, 4) ||
-                                "年份未知"}
+                              {movie.release_date?.slice(0, 4) || "年份未知"}
                               {movie.vote_average
                                 ? ` · TMDB ${movie.vote_average.toFixed(1)}`
                                 : ""}
@@ -962,9 +991,7 @@ export default function Home() {
                           </div>
 
                           {selectedMovie === movie.id && (
-                            <span style={{ fontSize: 12 }}>
-                              获取中…
-                            </span>
+                            <span style={{ fontSize: 12 }}>獲取中…</span>
                           )}
                         </button>
                       ))}
@@ -972,27 +999,22 @@ export default function Home() {
                 )}
               </div>
 
-              <div
-                className="film-meta"
-                style={{ lineHeight: 1.6 }}
-              >
-                输入片名后会自动搜索。选择结果即可自动填充电影资料；
-                也可以直接手动填写。
+              <div className="film-meta" style={{ lineHeight: 1.6 }}>
+                輸入片名後會自動搜索。選擇結果即可自動填充電影資料；
+                也可以直接手動填寫。
               </div>
             </div>
 
             {message && <div className="notice">{message}</div>}
 
-            {/* 电影信息表单 */}
+            {/* 電影信息表單 */}
             <div className="form-grid">
               <input
                 className="field full"
-                placeholder="电影名称 *"
+                placeholder="電影名稱 *"
                 required
                 value={form.title}
-                onChange={(e) =>
-                  setForm({ ...form, title: e.target.value })
-                }
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
               />
 
               <input
@@ -1000,10 +1022,7 @@ export default function Home() {
                 placeholder="原始片名"
                 value={form.original_title}
                 onChange={(e) =>
-                  setForm({
-                    ...form,
-                    original_title: e.target.value,
-                  })
+                  setForm({ ...form, original_title: e.target.value })
                 }
               />
 
@@ -1012,23 +1031,19 @@ export default function Home() {
                 placeholder="上映年份"
                 type="number"
                 value={form.year}
-                onChange={(e) =>
-                  setForm({ ...form, year: e.target.value })
-                }
+                onChange={(e) => setForm({ ...form, year: e.target.value })}
               />
 
               <input
                 className="field"
-                placeholder="国家 / 地区"
+                placeholder="國家 / 地區"
                 value={form.country}
-                onChange={(e) =>
-                  setForm({ ...form, country: e.target.value })
-                }
+                onChange={(e) => setForm({ ...form, country: e.target.value })}
               />
 
               <input
                 className="field"
-                placeholder="导演"
+                placeholder="導演"
                 value={form.director}
                 onChange={(e) =>
                   setForm({ ...form, director: e.target.value })
@@ -1037,17 +1052,15 @@ export default function Home() {
 
               <input
                 className="field"
-                placeholder="片长（分钟）"
+                placeholder="片長（分鐘）"
                 type="number"
                 value={form.runtime}
-                onChange={(e) =>
-                  setForm({ ...form, runtime: e.target.value })
-                }
+                onChange={(e) => setForm({ ...form, runtime: e.target.value })}
               />
 
               <input
                 className="field full"
-                placeholder="海报路径或图片 URL"
+                placeholder="海報路徑或圖片 URL"
                 value={form.poster_path}
                 onChange={(e) =>
                   setForm({ ...form, poster_path: e.target.value })
@@ -1056,7 +1069,7 @@ export default function Home() {
 
               <textarea
                 className="field full"
-                placeholder="电影简介"
+                placeholder="電影簡介"
                 rows={4}
                 value={form.overview}
                 onChange={(e) =>
@@ -1074,12 +1087,8 @@ export default function Home() {
                 }}
               >
                 <img
-                  src={
-                    form.poster_path.startsWith("http")
-                      ? form.poster_path
-                      : imageBase + form.poster_path
-                  }
-                  alt="电影海报预览"
+                  src={posterUrl(form.poster_path)}
+                  alt="電影海報預覽"
                   style={{
                     width: 72,
                     borderRadius: 5,
@@ -1088,17 +1097,13 @@ export default function Home() {
                 />
 
                 <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                  海报预览
+                  海報預覽
                 </div>
               </div>
             )}
 
             <button className="btn primary" disabled={busy}>
-              {busy
-                ? "保存中…"
-                : editingFilm
-                  ? "保存修改"
-                  : "保存电影"}
+              {busy ? "保存中…" : editingFilm ? "保存修改" : "保存電影"}
             </button>
           </form>
         </div>
@@ -1106,4 +1111,3 @@ export default function Home() {
     </main>
   );
 }
-

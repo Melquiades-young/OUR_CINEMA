@@ -190,10 +190,40 @@ export async function POST(req: NextRequest) {
 
     if (error) throw error;
 
+    // 检查当前用户是否已有这部电影的观影记录
+    const { data: existingRecord, error: watchCheckError } =
+      await admin
+        .from("watch_records")
+        .select("id")
+        .eq("film_id", film_id)
+        .eq("user_id", member.user_id)
+        .limit(1)
+        .maybeSingle();
+
+    if (watchCheckError) throw watchCheckError;
+
+    let watchRecordCreated = false;
+
+    // 如果没有观影记录，则自动创建一条
+    if (!existingRecord) {
+      const { error: watchInsertError } = await admin
+        .from("watch_records")
+        .insert({
+          film_id,
+          user_id: member.user_id
+        });
+
+      if (watchInsertError) throw watchInsertError;
+
+      watchRecordCreated = true;
+    }
+
     return NextResponse.json({
       ok: true,
-      rating
+      rating,
+      watch_record_created: watchRecordCreated
     });
+
 
   } catch (error) {
     console.error("Save rating error:", error);

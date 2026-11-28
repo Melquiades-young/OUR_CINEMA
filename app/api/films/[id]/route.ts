@@ -46,6 +46,49 @@ async function findFilm(id: string) {
   return film;
 }
 
+// 获取单部电影资料
+export async function GET(req: NextRequest, context: Context) {
+  const member = await currentMember(req);
+
+  if (!member) {
+    return NextResponse.json(
+      { error: "请先进入俱乐部。" },
+      { status: 401 }
+    );
+  }
+
+  const { id } = await context.params;
+
+  const { data: film, error } = await supabaseAdmin()
+    .from("films")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (error) {
+    return NextResponse.json(
+      { error: error.message },
+      { status: 500 }
+    );
+  }
+
+  if (!film) {
+    return NextResponse.json(
+      { error: "找不到这部电影。" },
+      { status: 404 }
+    );
+  }
+
+  return NextResponse.json({
+    film: {
+      ...film,
+      can_edit: isAdmin(member),
+      can_delete:
+        film.added_by === member.user_id || isAdmin(member),
+    },
+  });
+}
+
 // 编辑电影资料：仅 Admin 和 Owner
 export async function PATCH(req: NextRequest, context: Context) {
   const member = await currentMember(req);
