@@ -719,9 +719,6 @@ export default function Home() {
                 {f.country ? ` · ${f.country}` : ""}
               </div>
 
-<div className="film-meta" style={{ marginTop: 4 }}>
-  ADDED BY · {f.added_by_nickname || "未知成员"}
-</div>
               {f.director && (
                 <div className="film-meta" style={{ marginTop: 4 }}>
                   導演：{f.director}
@@ -733,6 +730,19 @@ export default function Home() {
                   {f.runtime} 分鐘
                 </div>
               )}
+
+               <div
+                 style={{
+                    marginTop: 7,
+                    fontFamily: "monospace",
+                    fontSize: 10,
+                    letterSpacing: "0.08em",
+                    color: "var(--muted)",
+                    opacity: 0.75,
+                  }}
+                >
+                  ADDED BY · {f.added_by_nickname || "未知成员"}
+              </div>
 
               {(f.can_edit || f.can_delete) && (
                 <div

@@ -307,6 +307,10 @@ export default function FilmDetailPage() {
             {film.runtime ? ` · ${film.runtime} 分钟` : ""}
           </div>
 
+          <div className="film-meta" style={{ marginTop: 8, fontSize: 13 }}>
+                ADDED BY · {film.added_by_nickname || "未知成员"}
+         </div>
+
           {film.director && (
             <p style={{ marginTop: 20 }}>
               <span className="muted">导演：</span>
