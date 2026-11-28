@@ -667,8 +667,8 @@ th {
 .review-quote {
   flex: 1;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  align-items: stretch;
   margin-top: 12px;
   color: var(--text);
   font-family: 'Songti SC', 'Noto Serif SC', serif;
@@ -677,6 +677,26 @@ th {
   text-align: center;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.review-quote-open,
+.review-quote-close {
+  display: block;
+  font-family: 'Songti SC', 'Noto Serif SC', serif;
+  font-size: 32px;
+  line-height: 1;
+  font-style: normal;
+  color: var(--accent2);
+}
+
+.review-quote-open {
+  align-self: flex-start;
+  margin-bottom: 8px;
+}
+
+.review-quote-close {
+  align-self: flex-end;
+  margin-top: 8px;
 }
 
 .review-quote-text {

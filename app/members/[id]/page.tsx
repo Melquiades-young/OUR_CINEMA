@@ -423,13 +423,15 @@ async function saveProfile() {
                     </div>
 
                     <div className="review-quote">
-  「
+  <span className="review-quote-open">「</span>
+
   <span className="review-quote-text">
     {long && !expanded
       ? item.review.slice(0, 300) + "…"
       : item.review}
   </span>
-  」
+
+  <span className="review-quote-close">」</span>
 </div>
 
                     {long && (
