@@ -1,3 +1,9 @@
+export type Genre = {
+  id: number;
+  name: string;
+  name_zh: string;
+};
+
 export type Film = {
   id: string;
   tmdb_id: number | null;
@@ -9,6 +15,7 @@ export type Film = {
   director: string | null;
   country: string | null;
   runtime: number | null;
+  genres?: Genre[];
   added_by: string;
   added_by_nickname?: string | null;
   created_at: string;

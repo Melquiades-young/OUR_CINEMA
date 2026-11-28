@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Star, Film as FilmIcon, Send } from "lucide-react";
+import {
+  ArrowLeft,
+  Star,
+  Film as FilmIcon,
+  Send,
+  Bookmark,
+} from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
 import {
   detailCache,
@@ -57,6 +63,10 @@ export default function FilmDetailPage() {
   );
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+
+  const [isFavorite, setIsFavorite] = useState(false);
+const [favoriteLoading, setFavoriteLoading] = useState(true);
+const [favoriteSaving, setFavoriteSaving] = useState(false);
 
   // 用戶開始輸入後，背景刷新不再覆蓋他正在編輯的內容
   const formTouched = useRef(false);
@@ -124,6 +134,71 @@ export default function FilmDetailPage() {
       setRatingsLoading(false);
     }
   }, [authHeaders, filmId, applyDetail]);
+
+  const loadFavorite = useCallback(async () => {
+  try {
+    const headers = await authHeaders();
+
+    const response = await fetch(
+      `/api/favorites?film_id=${encodeURIComponent(filmId)}`,
+      { headers }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "读取收藏状态失败。");
+    }
+
+    setIsFavorite(data.is_favorite);
+  } catch (error) {
+    setMessage(
+      error instanceof Error ? error.message : "读取收藏状态失败。"
+    );
+  } finally {
+    setFavoriteLoading(false);
+  }
+}, [authHeaders, filmId]);
+
+useEffect(() => {
+  loadFavorite();
+}, [loadFavorite]);
+
+async function toggleFavorite() {
+  if (favoriteSaving || favoriteLoading) return;
+
+  setFavoriteSaving(true);
+  setMessage("");
+
+  try {
+    const headers = await authHeaders();
+
+    const response = await fetch("/api/favorites", {
+      method: isFavorite ? "DELETE" : "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...headers,
+      },
+      body: JSON.stringify({
+        film_id: filmId,
+      }),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "操作收藏失败。");
+    }
+
+    setIsFavorite(!isFavorite);
+  } catch (error) {
+    setMessage(
+      error instanceof Error ? error.message : "操作失败，请稍后重试。"
+    );
+  } finally {
+    setFavoriteSaving(false);
+  }
+}
 
   useEffect(() => {
     loadData();
@@ -315,17 +390,65 @@ export default function FilmDetailPage() {
           )}
 
           <div
-            style={{
-                 marginTop: 12,
-                fontFamily: "monospace",
-                 fontSize: 10,
-                letterSpacing: "0.08em",
-                color: "var(--muted)",
-                opacity: 0.75,
-             }}
+  style={{
+    marginTop: 12,
+    fontFamily: "monospace",
+    fontSize: 10,
+    letterSpacing: "0.08em",
+    color: "var(--muted)",
+    opacity: 0.75,
+  }}
 >
-        ADDED BY · {film.added_by_nickname || "未知成员"}
-        </div>
+  ADDED BY ·{" "}
+  {film.added_by ? (
+    <Link
+      href={`/members/${film.added_by}`}
+      className="member-name-link"
+    >
+      {film.added_by_nickname || "未知成员"}
+    </Link>
+  ) : (
+    "未知成员"
+  )}
+</div>
+
+ <button
+  type="button"
+  className="btn"
+  onClick={toggleFavorite}
+  disabled={favoriteLoading || favoriteSaving}
+  style={{
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 9,
+    marginTop: 22,
+    padding: "10px 16px",
+    fontSize: 12,
+    letterSpacing: "0.06em",
+    minWidth: 205,
+    minHeight: 40,
+    opacity: favoriteLoading || favoriteSaving ? 0.7 : 1,
+    transition: "opacity 0.2s ease",
+  }}
+>
+  {favoriteLoading || favoriteSaving ? (
+    <span className="favorite-spinner" />
+  ) : (
+    <Bookmark
+      size={16}
+      fill={isFavorite ? "currentColor" : "none"}
+    />
+  )}
+
+  {favoriteLoading
+    ? "CHECKING"
+    : favoriteSaving
+      ? "SAVING"
+      : isFavorite
+        ? "SAVED TO FAVORITES"
+        : "ADD TO FAVORITES"}
+</button>
 
           {film.overview && (
             <div

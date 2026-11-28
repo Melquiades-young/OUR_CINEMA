@@ -1,8 +1,10 @@
+
 import { NextRequest } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export type Member = {
+  /** 成员编号：一个昵称对应唯一的 user_id */
   user_id: string;
   nickname: string;
   role: string;
@@ -16,13 +18,19 @@ function getVerifier() {
     verifier = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      { auth: { persistSession: false, autoRefreshToken: false } }
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
     );
   }
+
   return verifier;
 }
 
-function extractToken(req: NextRequest) {
+export function extractToken(req: NextRequest) {
   return (
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
     req.cookies.get("sb-access-token")?.value ||
@@ -31,62 +39,115 @@ function extractToken(req: NextRequest) {
 }
 
 /**
- * 驗證 token 並返回 user id。
- * 優先用 getClaims（非對稱簽名金鑰時在本地驗證，不需要網路往返），
- * 否則（或舊版 supabase-js）退回 getUser。
+ * 验证 Supabase 登录凭证，返回登录身份 auth_uid。
+ * 注意：auth_uid 不等于成员编号 user_id。
  */
-async function verifyToken(token: string): Promise<string | null> {
+export async function verifyToken(
+  token: string
+): Promise<string | null> {
   const client = getVerifier();
 
   const auth = client.auth as unknown as {
     getClaims?: (
       jwt: string
-    ) => Promise<{ data: { claims?: { sub?: string } } | null; error: unknown }>;
+    ) => Promise<{
+      data: { claims?: { sub?: string } } | null;
+      error: unknown;
+    }>;
   };
 
   if (typeof auth.getClaims === "function") {
     const { data, error } = await auth.getClaims(token);
-    if (error || !data?.claims?.sub) return null;
+
+    if (error || !data?.claims?.sub) {
+      return null;
+    }
+
     return data.claims.sub;
   }
 
   const { data, error } = await client.auth.getUser(token);
-  if (error || !data.user) return null;
+
+  if (error || !data.user) {
+    return null;
+  }
+
   return data.user.id;
 }
 
-// 成員資料短時間記憶體快取，同一個 serverless 實例內可省掉一次資料庫查詢
+// 只缓存有效成员，避免登录后短时间内被错误地判断为未登录
 const MEMBER_TTL_MS = 30_000;
-const memberCache = new Map<string, { member: Member | null; at: number }>();
 
-async function loadMember(userId: string): Promise<Member | null> {
-  const hit = memberCache.get(userId);
+const memberCache = new Map<
+  string,
+  { member: Member; at: number }
+>();
+
+async function loadMemberByAuthUid(
+  authUid: string
+): Promise<Member | null> {
+  const hit = memberCache.get(authUid);
 
   if (hit && Date.now() - hit.at < MEMBER_TTL_MS) {
     return hit.member;
   }
 
   const { data, error } = await supabaseAdmin()
-    .from("members")
+    .from("member_sessions")
     .select("user_id, nickname, role, active")
-    .eq("user_id", userId)
+    .eq("auth_uid", authUid)
     .maybeSingle();
 
-  if (error) return null;
+  if (error || !data?.active) {
+    return null;
+  }
 
-  const member = data?.active ? (data as Member) : null;
-  memberCache.set(userId, { member, at: Date.now() });
+  const member = data as Member;
+
+  memberCache.set(authUid, {
+    member,
+    at: Date.now(),
+  });
+
   return member;
 }
 
-export async function getMember(req: NextRequest): Promise<Member | null> {
+
+export async function getMember(
+  req: NextRequest
+): Promise<Member | null> {
+  const start = performance.now();
+
   const token = extractToken(req);
-  if (!token) return null;
 
-  const userId = await verifyToken(token);
-  if (!userId) return null;
+  if (!token) {
+    console.log("[AUTH TIMING] No token");
+    return null;
+  }
 
-  return loadMember(userId);
+  const verifyStart = performance.now();
+  const authUid = await verifyToken(token);
+  const verifyTime = performance.now() - verifyStart;
+
+  if (!authUid) {
+    console.log("[AUTH TIMING]", {
+      verify: Math.round(verifyTime),
+      result: "invalid token",
+    });
+    return null;
+  }
+
+  const memberStart = performance.now();
+  const member = await loadMemberByAuthUid(authUid);
+  const memberTime = performance.now() - memberStart;
+
+  console.log("[AUTH TIMING]", {
+    verify: Math.round(verifyTime),
+    memberLookup: Math.round(memberTime),
+    total: Math.round(performance.now() - start),
+  });
+
+  return member;
 }
 
 export function isAdmin(member: { role: string }) {

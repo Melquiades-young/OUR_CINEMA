@@ -46,6 +46,11 @@ type FilmForm = {
   director: string;
   country: string;
   runtime: string;
+  genres: {
+  id: number;
+  name: string;
+  name_zh: string;
+}[];
 };
 
 const emptyForm: FilmForm = {
@@ -58,6 +63,7 @@ const emptyForm: FilmForm = {
   director: "",
   country: "",
   runtime: "",
+  genres: [],
 };
 
 function posterUrl(path: string) {
@@ -78,6 +84,7 @@ export default function Home() {
     filmsStore.list.length === 0
   );
   const [query, setQuery] = useState("");
+  const [selectedGenres, setSelectedGenres] = useState<number[]>([]);
 
   const [view, setView] = useState<"grid" | "table">("grid");
   const [theme, setTheme] = useState("dark");
@@ -157,9 +164,17 @@ export default function Home() {
     setMessage("");
 
     try {
-      const { data, error } = await supabase.auth.signInAnonymously();
+      let { data, error } = await supabase.auth.getSession();
 
-      if (error) throw error;
+if (error) throw error;
+
+if (!data.session) {
+  const result = await supabase.auth.signInAnonymously();
+
+  if (result.error) throw result.error;
+
+  data = result.data;
+}
 
       const r = await fetch("/api/enter", {
         method: "POST",
@@ -313,6 +328,7 @@ export default function Home() {
         director: detail.director || "",
         country: detail.country || "",
         runtime: detail.runtime ? String(detail.runtime) : "",
+        genres: detail.genres || [],
       });
 
       setTmdbQuery("");
@@ -348,6 +364,7 @@ export default function Home() {
       director: film.director || "",
       country: film.country || "",
       runtime: film.runtime ? String(film.runtime) : "",
+      genres: film.genres || [],
     });
 
     setTmdbQuery("");
@@ -379,6 +396,7 @@ export default function Home() {
         year: form.year ? Number(form.year) : null,
         tmdb_id: form.tmdb_id ? Number(form.tmdb_id) : null,
         runtime: form.runtime ? Number(form.runtime) : null,
+        genres: form.genres || [],
       };
 
       const target = editingFilm;
@@ -475,28 +493,59 @@ export default function Home() {
     closeModal();
   }
 
+  const availableGenres = useMemo(() => {
+  const genreMap = new Map<
+    number,
+    { id: number; name: string; name_zh: string }
+  >();
+
+  films.forEach((film) => {
+    (film.genres || []).forEach((genre) => {
+      if (!genreMap.has(genre.id)) {
+        genreMap.set(genre.id, genre);
+      }
+    });
+  });
+
+  return Array.from(genreMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+}, [films]);
+
   // 本地搜索
-  const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
+const filtered = useMemo(() => {
+  const keyword = query.trim().toLowerCase();
 
-    if (!keyword) return films;
-
-    return films.filter((f) =>
+  return films.filter((f) => {
+    const matchesKeyword =
+      !keyword ||
       `${f.title} ${f.original_title || ""} ${f.director || ""}`
         .toLowerCase()
-        .includes(keyword)
-    );
-  }, [films, query]);
+        .includes(keyword);
 
-  if (!ready) {
-    return (
-      <div className="login-wrap">
-        <div className="eyebrow">OUR CINEMA · LOADING</div>
-      </div>
-    );
-  }
+    const matchesGenre =
+      selectedGenres.length === 0 ||
+      (f.genres || []).some((genre) =>
+        selectedGenres.includes(genre.id)
+      );
 
-  // 登入頁面
+    return matchesKeyword && matchesGenre;
+  });
+}, [films, query, selectedGenres]);
+
+  // 等待登入狀態初始化完成
+if (!ready) {
+  return (
+    <main
+      className="login-wrap"
+      style={{ background: "var(--bg)" }}
+    >
+      <div className="eyebrow">OUR CINEMA · LOADING</div>
+    </main>
+  );
+}
+
+// 登入頁面
   if (!allowed) {
     return (
       <main className="login-wrap">
@@ -664,6 +713,35 @@ export default function Home() {
         </div>
       </div>
 
+        <div className="genre-filters">
+          <button
+            className={`genre-chip ${
+              selectedGenres.length === 0 ? "active" : ""
+            }`}
+            onClick={() => setSelectedGenres([])}
+          >
+            全部类型
+          </button>
+
+          {availableGenres.map((genre) => (
+            <button
+              key={genre.id}
+              className={`genre-chip ${
+                selectedGenres.includes(genre.id) ? "active" : ""
+              }`}
+              onClick={() =>
+                setSelectedGenres((current) =>
+                  current.includes(genre.id)
+                    ? current.filter((id) => id !== genre.id)
+                    : [...current, genre.id]
+                )
+              }
+            >
+              {genre.name} · {genre.name_zh}
+            </button>
+          ))}
+        </div>
+
       {message && !showAdd && <div className="notice">{message}</div>}
 
       {filmsLoading && films.length === 0 ? (
@@ -741,7 +819,17 @@ export default function Home() {
                     opacity: 0.75,
                   }}
                 >
-                  ADDED BY · {f.added_by_nickname || "未知成员"}
+                  ADDED BY ·{" "}
+                  {f.added_by ? (
+                     <Link
+                       href={`/members/${f.added_by}`}
+                       className="member-name-link"
+                     >
+                       {f.added_by_nickname || "未知成员"}
+                     </Link>
+                    ) : (
+                     "未知成员"
+                    )}
               </div>
 
               {(f.can_edit || f.can_delete) && (

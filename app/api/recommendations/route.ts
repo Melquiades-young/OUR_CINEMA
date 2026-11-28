@@ -1,39 +1,16 @@
-
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+//import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getMember } from "@/lib/auth";
 
-async function getMember(req: NextRequest) {
-  const authHeader = req.headers.get("authorization");
-  const token = authHeader?.replace("Bearer ", "");
-
-  if (!token) return null;
-
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  );
-
-  const { data: authData, error: authError } =
-    await supabase.auth.getUser(token);
-
-  if (authError || !authData.user) return null;
-
-  const { data: member, error } = await supabaseAdmin()
-    .from("members")
-    .select("user_id, nickname, role, active")
-    .eq("user_id", authData.user.id)
-    .single();
-
-  if (error || !member || !member.active) return null;
-
-  return member;
+async function currentMember(req: NextRequest) {
+  return getMember(req);
 }
 
 // GET: 查看推荐列表
 export async function GET(req: NextRequest) {
   try {
-    const member = await getMember(req);
+    const member = await currentMember(req);
 
     if (!member) {
       return NextResponse.json(
@@ -93,7 +70,7 @@ export async function GET(req: NextRequest) {
 // POST: 添加或更新自己的推荐
 export async function POST(req: NextRequest) {
   try {
-    const member = await getMember(req);
+    const member = await currentMember(req);
 
     if (!member) {
       return NextResponse.json(

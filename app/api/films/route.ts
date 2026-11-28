@@ -1,30 +1,10 @@
-
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+//import { createClient } from "@supabase/supabase-js";
+import { getMember } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 async function currentMember(req: NextRequest) {
-  const token =
-    req.headers.get("authorization")?.replace(/^Bearer /, "") ||
-    req.cookies.get("sb-access-token")?.value;
-
-  if (!token) return null;
-
-  const verifier = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  );
-
-  const { data } = await verifier.auth.getUser(token);
-  if (!data.user) return null;
-
-  const { data: member } = await supabaseAdmin()
-    .from("members")
-    .select("user_id, active, role,nickname")
-    .eq("user_id", data.user.id)
-    .maybeSingle();
-
-  return member?.active ? member : null;
+  return getMember(req);
 }
 
 function isAdmin(member: { role: string }) {
@@ -117,6 +97,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 规范化 TMDB 电影类型
+    const genres = Array.isArray(body.genres)
+      ? body.genres
+          .filter(
+            (genre: any) =>
+              Number.isInteger(Number(genre.id)) &&
+              typeof genre.name === "string" &&
+              typeof genre.name_zh === "string"
+          )
+          .map((genre: any) => ({
+            id: Number(genre.id),
+            name: genre.name.slice(0, 100),
+            name_zh: genre.name_zh.slice(0, 100),
+          }))
+      : [];
+
     const payload = {
       title,
       original_title: body.original_title || null,
@@ -127,6 +123,7 @@ export async function POST(req: NextRequest) {
       director: body.director || null,
       country: body.country || null,
       runtime: body.runtime ? Number(body.runtime) : null,
+      genres,
       added_by: member.user_id,
       status: "to_watch",
     };

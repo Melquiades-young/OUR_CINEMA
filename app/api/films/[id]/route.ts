@@ -1,30 +1,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+//import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getMember } from "@/lib/auth";
 
 async function currentMember(req: NextRequest) {
-  const token =
-    req.headers.get("authorization")?.replace(/^Bearer /, "") ||
-    req.cookies.get("sb-access-token")?.value;
-
-  if (!token) return null;
-
-  const verifier = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  );
-
-  const { data } = await verifier.auth.getUser(token);
-  if (!data.user) return null;
-
-  const { data: member } = await supabaseAdmin()
-    .from("members")
-    .select("user_id, active, role")
-    .eq("user_id", data.user.id)
-    .maybeSingle();
-
-  return member?.active ? member : null;
+  return getMember(req);
 }
 
 function isAdmin(member: { role: string }) {

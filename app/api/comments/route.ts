@@ -1,41 +1,17 @@
 
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+//import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getMember } from "@/lib/auth";
 
-async function getMember(req: NextRequest) {
-  const auth = req.headers.get("authorization");
-  const token = auth?.replace(/^Bearer\s+/i, "");
-
-  if (!token) return null;
-
-  const verifier = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    { auth: { persistSession: false } }
-  );
-
-  const { data, error } = await verifier.auth.getUser(token);
-
-  if (error || !data.user) return null;
-
-  const admin = supabaseAdmin();
-
-  const { data: member, error: memberError } = await admin
-    .from("members")
-    .select("user_id, nickname, role, active")
-    .eq("user_id", data.user.id)
-    .maybeSingle();
-
-  if (memberError || !member?.active) return null;
-
-  return member;
+async function currentMember(req: NextRequest) {
+  return getMember(req);
 }
 
 // 获取某部电影的评论
 export async function GET(req: NextRequest) {
   try {
-    const member = await getMember(req);
+    const member = await currentMember(req);
 
     if (!member) {
       return NextResponse.json(
@@ -105,7 +81,7 @@ export async function GET(req: NextRequest) {
 // 发布评论或回复
 export async function POST(req: NextRequest) {
   try {
-    const member = await getMember(req);
+    const member = await currentMember(req);
 
     if (!member) {
       return NextResponse.json(
@@ -208,7 +184,7 @@ export async function POST(req: NextRequest) {
 // 修改或删除评论
 export async function PATCH(req: NextRequest) {
   try {
-    const member = await getMember(req);
+    const member = await currentMember(req);
 
     if (!member) {
       return NextResponse.json(
@@ -288,7 +264,7 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const member = await getMember(req);
+    const member = await currentMember(req);
 
     if (!member) {
       return NextResponse.json(

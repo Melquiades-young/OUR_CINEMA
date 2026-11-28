@@ -3,108 +3,226 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+type Member = {
+  user_id: string;
+  nickname: string;
+  role: string;
+  active: boolean;
+};
+
+function errorResponse(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status });
+}
+
 export async function POST(req: NextRequest) {
   try {
     const { password, nickname, accessToken } = await req.json();
 
     if (!password || !nickname || !accessToken) {
-      return NextResponse.json(
-        { error: "请填写密码和昵称。" },
-        { status: 400 }
-      );
+      return errorResponse("请填写密码和昵称。", 400);
     }
 
     if (
       !process.env.CLUB_PASSWORD ||
       password !== process.env.CLUB_PASSWORD
     ) {
-      return NextResponse.json(
-        { error: "俱乐部密码不正确。" },
-        { status: 401 }
-      );
-    }
-
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-
-    const verifier = createClient(url, anon, {
-      auth: { persistSession: false }
-    });
-
-    const { data: userData, error: authError } =
-      await verifier.auth.getUser(accessToken);
-
-    if (authError || !userData.user) {
-      return NextResponse.json(
-        { error: "身份验证失败，请刷新后重试。" },
-        { status: 401 }
-      );
+      return errorResponse("俱乐部密码不正确。", 401);
     }
 
     const cleanName = String(nickname).trim();
 
     if (!cleanName || cleanName.length > 32) {
-      return NextResponse.json(
-        { error: "昵称长度必须为 1–32 个字符。" },
-        { status: 400 }
-      );
+      return errorResponse("昵称长度必须为 1–32 个字符。", 400);
     }
 
-    const admin = supabaseAdmin();
-    const userId = userData.user.id;
+    // 1. Verify the Supabase Auth identity.
+    const verifier = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
+    );
 
-    // 检查成员是否已经存在
-    const { data: existing, error: lookupError } = await admin
-      .from("members")
-      .select("user_id, nickname, role, active")
-      .eq("user_id", userId)
+    const { data: userData, error: authError } =
+      await verifier.auth.getUser(accessToken);
+
+    if (authError || !userData.user) {
+      return errorResponse("身份验证失败，请刷新后重试。", 401);
+    }
+
+    const authUid = userData.user.id;
+    const admin = supabaseAdmin();
+
+    // 2. Check whether this Auth UID already has a member mapping.
+    const { data: existingLink, error: linkLookupError } = await admin
+      .from("auth_links")
+      .select("member_id")
+      .eq("auth_uid", authUid)
       .maybeSingle();
 
-    if (lookupError) throw lookupError;
+    if (linkLookupError) throw linkLookupError;
 
-    // 已有成员
-    if (existing) {
-      if (!existing.active) {
-        return NextResponse.json(
-          { error: "你的成员资格已被停用，请联系管理员。" },
-          { status: 403 }
+    let member: Member | null = null;
+
+    if (existingLink) {
+      // Existing Auth identity: always use its established member.
+      const { data, error } = await admin
+        .from("members")
+        .select("user_id, nickname, role, active")
+        .eq("user_id", existingLink.member_id)
+        .maybeSingle();
+
+      if (error) throw error;
+      member = data as Member | null;
+
+      if (!member) {
+        throw new Error("Auth mapping points to a missing member.");
+      }
+
+      if (!member.active) {
+        return errorResponse(
+          "你的成员资格已被停用，请联系管理员。",
+          403
         );
       }
 
-      // 只更新昵称，不覆盖角色和权限
-      const { error: updateError } = await admin
-        .from("members")
-        .update({ nickname: cleanName })
-        .eq("user_id", userId);
+      // A linked identity may update its member's nickname.
+      /*if (member.nickname !== cleanName) {
+        const { data: updated, error: updateError } = await admin
+          .from("members")
+          .update({ nickname: cleanName })
+          .eq("user_id", member.user_id)
+          .select("user_id, nickname, role, active")
+          .single();
 
-      if (updateError) throw updateError;
+        if (updateError) {
+          if (updateError.code === "23505") {
+            return errorResponse("这个昵称已被其他成员使用。", 409);
+          }
+          throw updateError;
+        }
 
-      return NextResponse.json({
-        ok: true,
-        nickname: cleanName,
-        role: existing.role
-      });
+        member = updated as Member;
+      }*/
+    } else {
+      // 3. Find an existing member by case-insensitive nickname.
+
+      const { data: existingMember, error: memberLookupError } =
+        await admin
+          .from("members")
+          .select("user_id, nickname, role, active")
+          .eq("nickname", cleanName)
+          .maybeSingle();
+
+      if (memberLookupError) throw memberLookupError;
+
+      if (existingMember) {
+        member = existingMember as Member;
+      } else {
+        // 4. Create a new independent member ID.
+        const { data: created, error: createError } = await admin
+          .from("members")
+          .insert({
+            nickname: cleanName,
+            role: "member",
+            active: true,
+          })
+          .select("user_id, nickname, role, active")
+          .single();
+
+        if (createError) {
+          // Another request may have created this nickname concurrently.
+          if (createError.code === "23505") {
+            const { data: concurrentMember, error: retryError } =
+              await admin
+                .from("members")
+                .select("user_id, nickname, role, active")
+                .eq("nickname", cleanName)
+                .maybeSingle();
+
+            if (retryError) throw retryError;
+            if (!concurrentMember) throw createError;
+
+            member = concurrentMember as Member;
+            if (!member.active) {
+  return errorResponse(
+    "你的成员资格已被停用，请联系管理员。",
+    403
+  );
+}
+          } else {
+            throw createError;
+          }
+        } else {
+          member = created as Member;
+        }
+      }
+
+      if (!member) {
+        throw new Error("Unable to resolve member identity.");
+      }
+
+      if (!member.active) {
+        return errorResponse(
+          "你的成员资格已被停用，请联系管理员。",
+          403
+        );
+      }
+
+      // 5. Link this Auth identity to the resolved member.
+      const { error: insertLinkError } = await admin
+        .from("auth_links")
+        .insert({
+          auth_uid: authUid,
+          member_id: member.user_id,
+        });
+
+      if (insertLinkError) {
+        // Handle a concurrent request for the same Auth identity.
+        if (insertLinkError.code === "23505") {
+          const { data: concurrentLink, error: retryError } =
+            await admin
+              .from("auth_links")
+              .select("member_id")
+              .eq("auth_uid", authUid)
+              .maybeSingle();
+
+          if (retryError) throw retryError;
+          if (!concurrentLink) throw insertLinkError;
+
+          const { data: concurrentMember, error: memberError } =
+            await admin
+              .from("members")
+              .select("user_id, nickname, role, active")
+              .eq("user_id", concurrentLink.member_id)
+              .maybeSingle();
+
+          if (memberError) throw memberError;
+          if (!concurrentMember) {
+            throw new Error("Concurrent Auth mapping has no member.");
+          }
+
+          member = concurrentMember as Member;
+        } else {
+          throw insertLinkError;
+        }
+      }
     }
 
-    // 新成员：默认普通成员
-    const { error: insertError } = await admin
-      .from("members")
-      .insert({
-        user_id: userId,
-        nickname: cleanName,
-        role: "member",
-        active: true
-      });
-
-    if (insertError) throw insertError;
+    if (!member) {
+      throw new Error("Member resolution failed.");
+    }
 
     return NextResponse.json({
       ok: true,
-      nickname: cleanName,
-      role: "member"
+      nickname: member.nickname,
+      role: member.role,
     });
-
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error("Member entry error:", e);
 
     return NextResponse.json(
