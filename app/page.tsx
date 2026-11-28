@@ -719,6 +719,9 @@ export default function Home() {
                 {f.country ? ` · ${f.country}` : ""}
               </div>
 
+<div className="film-meta" style={{ marginTop: 4 }}>
+  ADDED BY · {f.added_by_nickname || "未知成员"}
+</div>
               {f.director && (
                 <div className="film-meta" style={{ marginTop: 4 }}>
                   導演：{f.director}
@@ -775,6 +778,7 @@ export default function Home() {
                 <th>年份</th>
                 <th>導演</th>
                 <th>國家 / 地區</th>
+                <th>添加者</th>
                 <th>添加時間</th>
                 <th>管理</th>
               </tr>
@@ -796,6 +800,7 @@ export default function Home() {
                   <td>{f.year || "—"}</td>
                   <td>{f.director || "—"}</td>
                   <td>{f.country || "—"}</td>
+                  <td>{f.added_by_nickname || "未知成员"}</td>
                   <td>{new Date(f.created_at).toLocaleDateString("zh-CN")}</td>
 
                   <td>

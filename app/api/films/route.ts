@@ -20,7 +20,7 @@ async function currentMember(req: NextRequest) {
 
   const { data: member } = await supabaseAdmin()
     .from("members")
-    .select("user_id, active, role")
+    .select("user_id, active, role,nickname")
     .eq("user_id", data.user.id)
     .maybeSingle();
 
@@ -31,6 +31,7 @@ function isAdmin(member: { role: string }) {
   return member.role === "admin" || member.role === "owner";
 }
 
+// 获取电影列表
 export async function GET(req: NextRequest) {
   const member = await currentMember(req);
 
@@ -48,11 +49,44 @@ export async function GET(req: NextRequest) {
     .limit(500);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: error.message },
+      { status: 500 }
+    );
   }
+
+  // 批量查询电影添加者的昵称
+  const addedByIds = [
+    ...new Set(
+      (data || [])
+        .map((film) => film.added_by)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+
+  const { data: members, error: membersError } = addedByIds.length
+    ? await supabaseAdmin()
+        .from("members")
+        .select("user_id, nickname")
+        .in("user_id", addedByIds)
+    : { data: [], error: null };
+
+  if (membersError) {
+    return NextResponse.json(
+      { error: membersError.message },
+      { status: 500 }
+    );
+  }
+
+  const nicknameMap = new Map(
+    (members || []).map((m) => [m.user_id, m.nickname])
+  );
 
   const films = (data || []).map((film) => ({
     ...film,
+    added_by_nickname: film.added_by
+      ? nicknameMap.get(film.added_by) || "未知成员"
+      : "未知成员",
     can_edit: isAdmin(member),
     can_delete:
       film.added_by === member.user_id || isAdmin(member),
@@ -61,6 +95,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ films });
 }
 
+// 添加电影
 export async function POST(req: NextRequest) {
   const member = await currentMember(req);
 
@@ -110,12 +145,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json(
+        { error: error.message },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({
       film: {
         ...data,
+        added_by_nickname: member.nickname || "未知成员",
         can_edit: isAdmin(member),
         can_delete: true,
       },

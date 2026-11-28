@@ -10,6 +10,7 @@ export type Film = {
   country: string | null;
   runtime: number | null;
   added_by: string;
+  added_by_nickname?: string | null;
   created_at: string;
   status: string;
   can_edit?: boolean;

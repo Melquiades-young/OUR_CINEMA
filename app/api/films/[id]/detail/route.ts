@@ -1,3 +1,4 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
@@ -6,14 +7,12 @@ type Context = {
   params: Promise<{ id: string }>;
 };
 
-// 一次返回：電影資料 + 全部成員評分 + 平均分
+// 一次返回：電影資料 + 添加者昵称 + 全部成員評分 + 平均分
 export async function GET(req: NextRequest, context: Context) {
   try {
     const { id } = await context.params;
     const admin = supabaseAdmin();
 
-    // 認證、電影、評分三者互不依賴，並行執行。
-    // 資料只有在認證通過後才會返回。
     const [member, filmRes, ratingsRes] = await Promise.all([
       getMember(req),
       admin.from("films").select("*").eq("id", id).maybeSingle(),
@@ -42,8 +41,16 @@ export async function GET(req: NextRequest, context: Context) {
 
     if (ratingsRes.error) throw ratingsRes.error;
 
+    const film = filmRes.data;
     const ratings = ratingsRes.data || [];
-    const userIds = [...new Set(ratings.map((item) => item.user_id))];
+
+    // 查询电影添加者和所有评分成员的昵称
+    const userIds = [
+      ...new Set([
+        ...ratings.map((item) => item.user_id),
+        ...(film.added_by ? [film.added_by] : []),
+      ]),
+    ];
 
     let nicknames = new Map<string, string>();
 
@@ -56,13 +63,25 @@ export async function GET(req: NextRequest, context: Context) {
       if (error) throw error;
 
       nicknames = new Map(
-        (data || []).map((m) => [m.user_id as string, m.nickname as string])
+        (data || []).map((m) => [
+          m.user_id as string,
+          m.nickname as string,
+        ])
       );
     }
 
+    // 为电影资料添加添加者昵称
+    const filmWithNickname = {
+      ...film,
+      added_by_nickname: film.added_by
+        ? nicknames.get(film.added_by) || "未知成员"
+        : "未知成员",
+    };
+
+    // 为每条评分添加成员昵称
     const result = ratings.map((item) => ({
       ...item,
-      nickname: nicknames.get(item.user_id) || "Unknown",
+      nickname: nicknames.get(item.user_id) || "未知成员",
       is_mine: item.user_id === member.user_id,
     }));
 
@@ -72,7 +91,7 @@ export async function GET(req: NextRequest, context: Context) {
       : null;
 
     return NextResponse.json({
-      film: filmRes.data,
+      film: filmWithNickname,
       ratings: result,
       average: average === null ? null : Number(average.toFixed(1)),
       count: result.length,

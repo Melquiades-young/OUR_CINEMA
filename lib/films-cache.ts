@@ -11,6 +11,7 @@ export type DetailFilm = {
   overview?: string | null;
   director?: string | null;
   country?: string | null;
+  added_by_nickname?: string | null;
   runtime?: number | null;
 };
 
