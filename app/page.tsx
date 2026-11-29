@@ -11,6 +11,7 @@ import {
   List,
   Clapperboard,
   LogOut,
+  Bell,
   Pencil,
   Trash2,
 } from "lucide-react";
@@ -19,12 +20,34 @@ import {
   detailCache,
   filmsStore,
   prefetchDetail,
+  FILMS_CACHE_TTL_MS,
 } from "@/lib/films-cache";
 import type { Film } from "@/lib/types";
 
 const imageBase =
   process.env.NEXT_PUBLIC_TMDB_IMAGE_BASE ||
   "https://image.tmdb.org/t/p/w500";
+
+
+type NotificationItem = {
+  id: string;
+  type: "like" | "comment" | "reply";
+  rating_id: string;
+  comment_id: string | null;
+  is_read: boolean;
+  created_at: string;
+  actor: {
+    user_id: string;
+    nickname: string;
+    avatar_url: string | null;
+  };
+  film: {
+    id: string;
+    title: string;
+    poster_path: string | null;
+  } | null;
+  comment_preview: string | null;
+};
 
 type TMDBResult = {
   id: number;
@@ -96,6 +119,11 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
+  // 消息通知
+const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+const [unreadCount, setUnreadCount] = useState(0);
+const [showNotifications, setShowNotifications] = useState(false);
+
   const [form, setForm] = useState<FilmForm>(emptyForm);
 
   const [tmdbQuery, setTmdbQuery] = useState("");
@@ -159,6 +187,17 @@ export default function Home() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed]);
+
+  // 登录后加载通知
+useEffect(() => {
+  if (allowed) {
+    loadNotifications();
+  } else {
+    setNotifications([]);
+    setUnreadCount(0);
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [allowed]);
 
   // 登入
   async function enter(e: React.FormEvent) {
@@ -239,39 +278,147 @@ setAllowed(true); // 觸發 allowed effect 載入電影
     };
   }
 
+
+// 加载通知列表
+async function loadNotifications() {
+  try {
+    const response = await fetch("/api/notifications", {
+      headers: await authHeaders(),
+      cache: "no-store",
+    });
+
+    if (!response.ok) {
+      throw new Error("获取通知失败");
+    }
+
+    const data = await response.json();
+
+    setNotifications(data.notifications || []);
+    setUnreadCount(data.unread_count || 0);
+  } catch (error) {
+    console.error("Load notifications error:", error);
+  }
+}
+
+
+// 标记通知为已读
+
+// 标记通知为已读
+async function markNotificationRead(notificationId: string) {
+  try {
+    const response = await fetch("/api/notifications", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(await authHeaders()),
+      },
+      body: JSON.stringify({
+        notification_id: notificationId,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error("标记通知已读失败");
+    }
+
+    const target = notifications.find(
+      (item) => item.id === notificationId && !item.is_read
+    );
+
+    setNotifications((current) =>
+      current.map((item) =>
+        item.id === notificationId
+          ? { ...item, is_read: true }
+          : item
+      )
+    );
+
+    if (target) {
+      setUnreadCount((current) => Math.max(0, current - 1));
+    }
+  } catch (error) {
+    console.error("Mark notification read error:", error);
+  }
+}
+
+// 全部标记为已读
+async function markAllNotificationsRead() {
+  try {
+    const response = await fetch("/api/notifications", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(await authHeaders()),
+      },
+      body: JSON.stringify({
+        mark_all: true,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error("全部标记已读失败");
+    }
+
+    setNotifications((current) =>
+      current.map((item) => ({ ...item, is_read: true }))
+    );
+
+    setUnreadCount(0);
+  } catch (error) {
+    console.error("Mark all notifications read error:", error);
+  }
+}
+
   // 載入電影：有快取時背景刷新（不顯示 loading），沒快取才顯示載入畫面
   async function loadFilms() {
-    if (filmsStore.list.length === 0) {
-      setFilmsLoading(true);
-    }
+  const now = Date.now();
+  const cacheIsValid =
+    filmsStore.list.length > 0 &&
+    now - filmsStore.updatedAt < FILMS_CACHE_TTL_MS;
 
-    try {
-      const r = await fetch("/api/films", {
-        headers: await authHeaders(),
-      });
-
-      // 憑證失效：回到登入頁
-      if (r.status === 401 || r.status === 403) {
-        setAllowed(false);
-        setFilms([]);
-        setMessage("登入已失效，請重新進入俱樂部。");
-        return;
-      }
-
-      if (!r.ok) {
-        throw new Error("電影庫加載失敗");
-      }
-
-      const j = await r.json();
-      setFilms(j.films || []);
-      setMessage("");
-    } catch (err) {
-      console.error("加載電影庫失敗：", err);
-      setMessage("電影庫加載失敗，請刷新頁面重試。");
-    } finally {
-      setFilmsLoading(false);
-    }
+  // 缓存仍有效，直接使用已有数据
+  if (cacheIsValid) {
+    setFilms(filmsStore.list);
+    setFilmsLoading(false);
+    return;
   }
+
+  if (filmsStore.list.length === 0) {
+    setFilmsLoading(true);
+  }
+
+  try {
+    const r = await fetch("/api/films", {
+      headers: await authHeaders(),
+    });
+
+    if (r.status === 401 || r.status === 403) {
+      setAllowed(false);
+      setFilms([]);
+      setMessage("登入已失效，请重新进入俱乐部。");
+      return;
+    }
+
+    if (!r.ok) {
+      throw new Error("电影库加载失败");
+    }
+
+    const j = await r.json();
+    const nextFilms = j.films || [];
+
+    // 更新页面和模块级缓存
+    filmsStore.list = nextFilms;
+    filmsStore.updatedAt = Date.now();
+
+    setFilms(nextFilms);
+    setMessage("");
+  } catch (err) {
+    console.error("加载电影库失败：", err);
+    setMessage("电影库加载失败，请刷新页面重试。");
+  } finally {
+    setFilmsLoading(false);
+  }
+}
 
   // TMDB 搜索：輸入停止 350ms 後自動搜索
   useEffect(() => {
@@ -619,6 +766,137 @@ if (!ready) {
         </div>
 
         <div className="top-actions">
+ 
+ 
+<div
+  className="notification-wrapper"
+  style={{
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    height: "100%",
+  }}
+>
+  <button
+  type="button"
+  aria-label="消息通知"
+  title="消息通知"
+  onClick={() => setShowNotifications((current) => !current)}
+  style={{
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    lineHeight: 1,
+    padding: 0,
+    marginRight: 2,
+    border: "none",
+    outline: "none",
+    background: "none",
+    boxShadow: "none",
+    color: "inherit",
+    cursor: "pointer",
+  }}
+>
+  <Bell
+  size={16}
+  strokeWidth={1.6}
+  style={{ display: "block" }}
+/>
+
+  {unreadCount > 0 && (
+    <span className="notification-badge">
+      {unreadCount > 99 ? "99+" : unreadCount}
+    </span>
+  )}
+</button>
+
+  {showNotifications && (
+    <div className="notification-panel">
+      <div className="notification-panel-header">
+        <strong>消息通知</strong>
+
+        {unreadCount > 0 && (
+          <button
+            type="button"
+            className="notification-mark-all"
+            onClick={markAllNotificationsRead}
+          >
+            全部已读
+          </button>
+        )}
+      </div>
+
+      <div className="notification-list">
+        {notifications.length === 0 ? (
+          <div className="notification-empty">
+            暂无消息
+          </div>
+        ) : (
+          notifications.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className={`notification-item ${
+                item.is_read ? "" : "unread"
+              }`}
+              onClick={() => {
+                if (!item.is_read) {
+                  markNotificationRead(item.id);
+                }
+
+                setShowNotifications(false);
+
+                window.location.href =
+                  `/films/${item.film?.id || ""}#rating-${item.rating_id}`;
+              }}
+            >
+              <div className="notification-avatar">
+                {item.actor.avatar_url ? (
+                  <img
+                    src={item.actor.avatar_url}
+                    alt=""
+                  />
+                ) : (
+                  item.actor.nickname.slice(0, 1)
+                )}
+              </div>
+
+              <div className="notification-content">
+                <div className="notification-text">
+                  <strong>{item.actor.nickname}</strong>
+
+                  {item.type === "like" && " 赞了你的影评"}
+                  {item.type === "comment" && " 评论了你的影评"}
+                  {item.type === "reply" && " 回复了你的评论"}
+                </div>
+
+                <div className="notification-film">
+                  {item.film?.title || "电影"}
+                </div>
+
+                {item.comment_preview && (
+                  <div className="notification-preview">
+                    {item.comment_preview}
+                  </div>
+                )}
+
+                <div className="notification-time">
+                  {new Date(item.created_at).toLocaleString("zh-CN")}
+                </div>
+              </div>
+
+              {!item.is_read && (
+                <span className="notification-unread-dot" />
+              )}
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  )}
+</div>
+
   <Link
     href={memberId ? `/members/${memberId}` : "#"}
     className="member-name-link"

@@ -9,6 +9,7 @@ export type Member = {
   nickname: string;
   role: string;
   active: boolean;
+  avatar_url?: string | null;
 };
 
 let verifier: SupabaseClient | null = null;
@@ -59,9 +60,28 @@ export async function verifyToken(
   if (typeof auth.getClaims === "function") {
     const { data, error } = await auth.getClaims(token);
 
-    if (error || !data?.claims?.sub) {
-      return null;
-    }
+if (error) {
+  const details = error as {
+    name?: string;
+    message?: string;
+    code?: string;
+    status?: number;
+  };
+
+  console.error("[AUTH VERIFY getClaims ERROR]", {
+    name: details.name,
+    message: details.message,
+    code: details.code,
+    status: details.status,
+  });
+
+  return null;
+}
+
+if (!data?.claims?.sub) {
+  console.error("[AUTH VERIFY] Missing claims.sub");
+  return null;
+}
 
     return data.claims.sub;
   }
@@ -83,6 +103,7 @@ const memberCache = new Map<
   { member: Member; at: number }
 >();
 
+
 async function loadMemberByAuthUid(
   authUid: string
 ): Promise<Member | null> {
@@ -102,7 +123,21 @@ async function loadMemberByAuthUid(
     return null;
   }
 
-  const member = data as Member;
+  // 根据成员 user_id 获取头像
+  const { data: profile, error: profileError } = await supabaseAdmin()
+    .from("members")
+    .select("avatar_url")
+    .eq("user_id", data.user_id)
+    .maybeSingle();
+
+  if (profileError) {
+    console.error("Load member avatar error:", profileError);
+  }
+
+  const member: Member = {
+    ...(data as Member),
+    avatar_url: profile?.avatar_url ?? null,
+  };
 
   memberCache.set(authUid, {
     member,
@@ -111,7 +146,6 @@ async function loadMemberByAuthUid(
 
   return member;
 }
-
 
 export async function getMember(
   req: NextRequest

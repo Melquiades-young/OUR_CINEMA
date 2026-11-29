@@ -32,10 +32,19 @@ export type DetailPayload = {
   ratings: Rating[];
   average: number | null;
   count: number;
+  is_favorite: boolean;
 };
 
-/** 列表頁的電影列表快取（模組級變數，路由切換時保留） */
-export const filmsStore: { list: Film[] } = { list: [] };
+/** 列表页电影缓存，路由切换时保留 */
+export const FILMS_CACHE_TTL_MS = 30_000;
+
+export const filmsStore: {
+  list: Film[];
+  updatedAt: number;
+} = {
+  list: [],
+  updatedAt: 0,
+};
 
 /** 詳情頁快取：filmId -> 完整詳情 */
 export const detailCache = new Map<string, DetailPayload>();

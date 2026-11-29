@@ -117,6 +117,59 @@ if (!profile) {
       ...new Set((favorites || []).map((item) => item.film_id)),
     ];
 
+    // 当前个人主页访问者的点赞信息
+const ratingIds = (ratings || []).map((item) => item.id);
+
+let likes: {
+  rating_id: string;
+  user_id: string;
+  created_at: string;
+}[] = [];
+
+if (ratingIds.length > 0) {
+  const { data, error } = await timed(
+    "ratingLikes",
+    admin
+      .from("rating_likes")
+      .select("rating_id, user_id, created_at")
+      .in("rating_id", ratingIds)
+      .order("created_at", { ascending: false })
+  );
+
+  if (error) throw error;
+
+  likes = data || [];
+}
+
+// 批量获取点赞成员的昵称和头像
+const likerUserIds = [
+  ...new Set(likes.map((item) => item.user_id)),
+];
+
+let likerMembers = new Map<
+  string,
+  { nickname: string; avatar_url: string | null }
+>();
+
+if (likerUserIds.length > 0) {
+  const { data, error } = await admin
+    .from("members")
+    .select("user_id, nickname, avatar_url")
+    .in("user_id", likerUserIds);
+
+  if (error) throw error;
+
+  likerMembers = new Map(
+    (data || []).map((item) => [
+      item.user_id,
+      {
+        nickname: item.nickname,
+        avatar_url: item.avatar_url,
+      },
+    ])
+  );
+}
+
     // 4. 两组电影资料同时查询
 type FilmInfo = {
   id: string;
@@ -171,12 +224,44 @@ if (favoriteFilmIds.length > 0) {
       (reviewFilms || []).map((film) => [film.id, film])
     );
 
-    const reviews = (ratings || [])
-      .map((rating) => ({
-        ...rating,
-        film: reviewFilmMap.get(rating.film_id) || null,
-      }))
-      .filter((rating) => rating.film !== null);
+    // 按影评 ID 整理点赞记录
+const likesByRating = new Map<
+  string,
+  typeof likes
+>();
+
+for (const like of likes) {
+  const current = likesByRating.get(like.rating_id) || [];
+  current.push(like);
+  likesByRating.set(like.rating_id, current);
+}
+
+const reviews = (ratings || [])
+  .map((rating) => {
+    const ratingLikes = likesByRating.get(rating.id) || [];
+
+    const likers = ratingLikes.map((like) => {
+      const profile = likerMembers.get(like.user_id);
+
+      return {
+        user_id: like.user_id,
+        nickname: profile?.nickname || "未知成员",
+        avatar_url: profile?.avatar_url || null,
+        created_at: like.created_at,
+      };
+    });
+
+    return {
+      ...rating,
+      film: reviewFilmMap.get(rating.film_id) || null,
+      like_count: likers.length,
+      liked_by_me: ratingLikes.some(
+        (like) => like.user_id === currentMember.user_id
+      ),
+      likers,
+    };
+  })
+  .filter((rating) => rating.film !== null);
 
     // 6. 组装收藏
     const favoriteFilmMap = new Map(

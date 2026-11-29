@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -28,6 +27,15 @@ type Review = {
   created_at: string;
   updated_at: string;
   film: FilmItem;
+
+  like_count: number;
+  liked_by_me: boolean;
+  likers: {
+    user_id: string;
+    nickname: string;
+    avatar_url: string | null;
+    created_at: string;
+  }[];
 };
 
 type Favorite = {
@@ -64,6 +72,79 @@ function formatDate(value: string) {
   });
 }
 
+type ProfileFetchResult = {
+  status: number;
+  ok: boolean;
+  body: {
+    current_user_id?: string;
+    error?: string;
+    [key: string]: unknown;
+  };
+};
+
+// 正在进行的个人主页请求
+const profileRequests = new Map<
+  string,
+  Promise<ProfileFetchResult>
+>();
+
+function fetchProfileOnce(memberId: string) {
+  const existing = profileRequests.get(memberId);
+
+  if (existing) {
+    return existing;
+  }
+
+  const request = (async (): Promise<ProfileFetchResult> => {
+    const supabase = supabaseBrowser();
+
+    const { data, error } = await supabase.auth.getSession();
+
+    if (error) throw error;
+
+    const token = data.session?.access_token;
+
+    if (!token) {
+      return { status: 0, ok: false, body: {} };
+    }
+
+    const response = await fetch(
+      `/api/members/${encodeURIComponent(memberId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const body = await response.json();
+
+    return {
+      status: response.status,
+      ok: response.ok,
+      body,
+    };
+  })();
+
+  profileRequests.set(memberId, request);
+
+  // 成功或失败后都清除请求记录
+  void request.then(
+    () => {
+      if (profileRequests.get(memberId) === request) {
+        profileRequests.delete(memberId);
+      }
+    },
+    () => {
+      if (profileRequests.get(memberId) === request) {
+        profileRequests.delete(memberId);
+      }
+    }
+  );
+
+  return request;
+}
+
 export default function MemberPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -73,6 +154,13 @@ export default function MemberPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [expandedReviews, setExpandedReviews] = useState<string[]>([]);
+
+  // 当前正在查看点赞成员名单的影评
+const [selectedLikers, setSelectedLikers] = useState<Review | null>(null);
+
+// 当前正在处理点赞操作的影评 ID
+const [likingReviewId, setLikingReviewId] = useState<string | null>(null);
+
   const [showAllContributions, setShowAllContributions] = useState(false);
 const [showAllFavorites, setShowAllFavorites] = useState(false);
 const [isOwnProfile, setIsOwnProfile] = useState(false);
@@ -85,69 +173,60 @@ const [savingProfile, setSavingProfile] = useState(false);
 const [editError, setEditError] = useState("");
 
   useEffect(() => {
-    let cancelled = false;
+  let cancelled = false;
 
+  async function loadProfile() {
+    setLoading(true);
+    setError("");
 
-async function loadProfile() {
-  setLoading(true);
-  setError("");
+    try {
+      const result = await fetchProfileOnce(memberId);
 
-  try {
-    const supabase = supabaseBrowser();
-    const { data: sessionData, error: sessionError } =
-      await supabase.auth.getSession();
+      if (cancelled) return;
 
-    if (sessionError) throw sessionError;
+      if (result.status === 0) {
+        router.replace("/");
+        return;
+      }
 
-    const session = sessionData.session;
+      if (result.status === 401 || result.status === 403) {
+        await supabaseBrowser().auth.signOut();
+        router.replace("/");
+        return;
+      }
 
-    if (!session?.access_token) {
-      router.replace("/");
-      return;
-    }
+      if (!result.ok) {
+        throw new Error(
+          result.body.error || "无法加载个人主页。"
+        );
+      }
 
-    const response = await fetch(`/api/members/${memberId}`, {
-      headers: {
-        Authorization: `Bearer ${session.access_token}`,
-      },
-    });
-
-    const result = await response.json();
-
-    if (response.status === 401 || response.status === 403) {
-      await supabase.auth.signOut();
-      router.replace("/");
-      return;
-    }
-
-    if (!response.ok) {
-      throw new Error(result.error || "无法加载个人主页。");
-    }
-
-    if (!cancelled) {
-      setIsOwnProfile(result.current_user_id === memberId);
-      setData(result);
-    }
-  } catch (err) {
-    if (!cancelled) {
-      setError(
-        err instanceof Error ? err.message : "加载个人主页失败。"
+      setIsOwnProfile(
+        result.body.current_user_id === memberId
       );
-    }
-  } finally {
-    if (!cancelled) {
-      setLoading(false);
+
+      setData(result.body as ProfileData);
+    } catch (err) {
+      if (!cancelled) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "加载个人主页失败。"
+        );
+      }
+    } finally {
+      if (!cancelled) {
+        setLoading(false);
+      }
     }
   }
-}
 
+  loadProfile();
 
-    loadProfile();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [memberId, router]);
+  return () => {
+    cancelled = true;
+  };
+}, [memberId, router]);
 
   function openEditProfile() {
   if (!data) return;
@@ -285,6 +364,60 @@ async function saveProfile() {
         : [...current, id]
     );
   }
+
+  // 点赞或取消点赞
+async function toggleReviewLike(item: Review) {
+  if (likingReviewId) return;
+
+  setLikingReviewId(item.id);
+
+  try {
+    const supabase = supabaseBrowser();
+    const { data: sessionData, error: sessionError } =
+      await supabase.auth.getSession();
+
+    if (sessionError) throw sessionError;
+
+    const token = sessionData.session?.access_token;
+
+    if (!token) {
+      throw new Error("登录状态已失效，请重新登录。");
+    }
+
+    const response = await fetch(
+      `/api/ratings/${item.id}/likes`,
+      {
+        method: item.liked_by_me ? "DELETE" : "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.error || "点赞操作失败。");
+    }
+
+    // 重新获取个人主页数据，确保头像、数量和点赞状态同步
+    const refreshed = await fetchProfileOnce(memberId);
+
+    if (!refreshed.ok) {
+      throw new Error(
+        refreshed.body.error || "点赞成功，但刷新数据失败。"
+      );
+    }
+
+    setData(refreshed.body as ProfileData);
+  } catch (err) {
+    window.alert(
+      err instanceof Error ? err.message : "点赞操作失败。"
+    );
+  } finally {
+    setLikingReviewId(null);
+  }
+}
 
   if (loading) {
     return (
@@ -443,9 +576,59 @@ async function saveProfile() {
                       </button>
                     )}
 
-                    <div className="review-date">
-                      {formatDate(item.updated_at)}
-                    </div>
+                    <div className="review-footer">
+                      
+  <div className="review-like-area">
+  {/* 心形按钮 */}
+  <button
+    type="button"
+    className={`review-like-button ${item.liked_by_me ? "liked" : ""}`}
+    onClick={() => toggleReviewLike(item)}
+    disabled={likingReviewId === item.id}
+    aria-label={item.liked_by_me ? "取消点赞" : "点赞"}
+    title={item.liked_by_me ? "取消点赞" : "点赞"}
+  >
+    <Heart
+      size={15}
+      fill={item.liked_by_me ? "currentColor" : "none"}
+      strokeWidth={1.7}
+    />
+  </button>
+
+  {/* 头像组 */}
+  <button
+    type="button"
+    className="review-likers"
+    onClick={() => setSelectedLikers(item)}
+    aria-label={`查看 ${item.like_count} 位点赞成员`}
+    title="查看点赞成员"
+  >
+    {item.likers.slice(0, 5).map((liker, index) => (
+      <span
+        className="review-liker-avatar"
+        key={liker.user_id}
+        style={{ zIndex: 5 - index }}
+      >
+        {liker.avatar_url ? (
+          <img src={liker.avatar_url} alt={liker.nickname} />
+        ) : (
+          <span>{liker.nickname.slice(0, 1).toUpperCase()}</span>
+        )}
+      </span>
+    ))}
+
+    {item.like_count > 5 && (
+      <span className="review-liker-more">
+        +{item.like_count - 5}
+      </span>
+    )}
+  </button>
+</div>
+
+  <div className="review-date">
+    {formatDate(item.updated_at)}
+  </div>
+</div>
                   </div>
                 </article>
               );
