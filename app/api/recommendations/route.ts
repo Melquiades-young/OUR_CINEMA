@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+
 async function currentMember(req: NextRequest) {
   return getMember(req);
 }
@@ -13,10 +15,10 @@ export async function GET(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "未登录或成员身份无效" },
         { status: 401 }
-      );
+      ));
     }
 
     const targetUserId =
@@ -57,13 +59,13 @@ export async function GET(req: NextRequest) {
         member.role === "owner",
     }));
 
-    return NextResponse.json({ recommendations });
+    return noStore(NextResponse.json({ recommendations }));
   } catch (error) {
     console.error("GET recommendations error:", error);
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取推荐列表失败" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -73,19 +75,19 @@ export async function POST(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "未登录或成员身份无效" },
         { status: 401 }
-      );
+      ));
     }
 
     const { film_id, reason } = await req.json();
 
     if (!film_id || typeof film_id !== "string") {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请选择一部电影" },
         { status: 400 }
-      );
+      ));
     }
 
     if (
@@ -93,19 +95,19 @@ export async function POST(req: NextRequest) {
       reason !== null &&
       typeof reason !== "string"
     ) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "推荐理由格式不正确" },
         { status: 400 }
-      );
+      ));
     }
 
     const cleanReason = reason?.trim() || null;
 
     if (cleanReason && cleanReason.length > 2000) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "推荐理由不能超过 2000 个字符" },
         { status: 400 }
-      );
+      ));
     }
 
     const { data, error } = await supabaseAdmin()
@@ -124,16 +126,16 @@ export async function POST(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       ok: true,
       recommendation: data,
-    });
+    }));
   } catch (error) {
     console.error("POST recommendations error:", error);
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "添加推荐失败，请检查电影是否存在" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -143,19 +145,19 @@ export async function DELETE(req: NextRequest) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "未登录或成员身份无效" },
         { status: 401 }
-      );
+      ));
     }
 
     const { id } = await req.json();
 
     if (!id || typeof id !== "string") {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少推荐记录 ID" },
         { status: 400 }
-      );
+      ));
     }
 
     const { data: recommendation, error: findError } =
@@ -166,10 +168,10 @@ export async function DELETE(req: NextRequest) {
         .single();
 
     if (findError || !recommendation) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "推荐记录不存在" },
         { status: 404 }
-      );
+      ));
     }
 
     const isAdmin =
@@ -179,10 +181,10 @@ export async function DELETE(req: NextRequest) {
       recommendation.user_id !== member.user_id &&
       !isAdmin
     ) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "你没有权限删除这条推荐" },
         { status: 403 }
-      );
+      ));
     }
 
     const { error } = await supabaseAdmin()
@@ -192,12 +194,12 @@ export async function DELETE(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({ ok: true });
+    return noStore(NextResponse.json({ ok: true }));
   } catch (error) {
     console.error("DELETE recommendations error:", error);
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "删除推荐失败" },
       { status: 500 }
-    );
+    ));
   }
 }

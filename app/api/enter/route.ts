@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+import { noStore } from "@/lib/api";
+
 type Member = {
   user_id: string;
   nickname: string;
@@ -11,7 +13,7 @@ type Member = {
 };
 
 function errorResponse(message: string, status: number) {
-  return NextResponse.json({ error: message }, { status });
+  return noStore(NextResponse.json({ error: message }, { status }));
 }
 
 export async function POST(req: NextRequest) {
@@ -217,17 +219,17 @@ export async function POST(req: NextRequest) {
       throw new Error("Member resolution failed.");
     }
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       ok: true,
       nickname: member.nickname,
       role: member.role,
-    });
+    }));
   } catch (e: unknown) {
     console.error("Member entry error:", e);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "服务器发生错误，请稍后重试。" },
       { status: 500 }
-    );
+    ));
   }
 }

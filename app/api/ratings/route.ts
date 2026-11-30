@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+
 async function currentMember(req: NextRequest) {
   return getMember(req);
 }
@@ -14,19 +16,19 @@ export async function GET(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const filmId = req.nextUrl.searchParams.get("film_id");
 
     if (!filmId) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少电影 ID。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -70,19 +72,19 @@ export async function GET(req: NextRequest) {
         / result.length
       : null;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       ratings: result,
       average: average === null ? null : Number(average.toFixed(1)),
       count: result.length
-    });
+    }));
 
   } catch (error) {
     console.error("Get ratings error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取评分失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -92,19 +94,19 @@ export async function POST(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const { film_id, score, review } = await req.json();
 
     if (!film_id || score === undefined || score === null || score === "") {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请填写电影 ID 和评分。" },
         { status: 400 }
-      );
+      ));
     }
 
     const numericScore = Number(score);
@@ -115,10 +117,10 @@ export async function POST(req: NextRequest) {
       numericScore > 10 ||
       !Number.isInteger(numericScore * 10)
     ) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评分必须在 0–10 之间，最多保留一位小数。" },
         { status: 400 }
-      );
+      ));
     }
 
     const cleanReview = typeof review === "string"
@@ -126,10 +128,10 @@ export async function POST(req: NextRequest) {
       : "";
 
     if (cleanReview.length > 5000) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "个人短评不能超过 5000 个字符。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -143,10 +145,10 @@ export async function POST(req: NextRequest) {
     if (filmError) throw filmError;
 
     if (!film) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "电影不存在。" },
         { status: 404 }
-      );
+      ));
     }
 
     const { data: rating, error } = await admin
@@ -194,20 +196,20 @@ export async function POST(req: NextRequest) {
       watchRecordCreated = true;
     }
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       ok: true,
       rating,
       watch_record_created: watchRecordCreated
-    });
+    }));
 
 
   } catch (error) {
     console.error("Save rating error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "保存评分失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -217,19 +219,19 @@ export async function DELETE(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const { film_id } = await req.json();
 
     if (!film_id) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少电影 ID。" },
         { status: 400 }
-      );
+      ));
     }
 
     const { error } = await supabaseAdmin()
@@ -240,14 +242,14 @@ export async function DELETE(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({ ok: true });
+    return noStore(NextResponse.json({ ok: true }));
 
   } catch (error) {
     console.error("Delete rating error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "删除评分失败。" },
       { status: 500 }
-    );
+    ));
   }
 }

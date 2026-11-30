@@ -4,6 +4,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+import { cacheDeleteByPrefix } from "@/lib/cache";
+
 async function currentMember(req: NextRequest) {
   return getMember(req);
 }
@@ -32,10 +35,10 @@ export async function GET(req: NextRequest, context: Context) {
   const member = await currentMember(req);
 
   if (!member) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "请先进入俱乐部。" },
       { status: 401 }
-    );
+    ));
   }
 
   const { id } = await context.params;
@@ -47,27 +50,27 @@ export async function GET(req: NextRequest, context: Context) {
     .maybeSingle();
 
   if (error) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: error.message },
       { status: 500 }
-    );
+    ));
   }
 
   if (!film) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "找不到这部电影。" },
       { status: 404 }
-    );
+    ));
   }
 
-  return NextResponse.json({
+  return noStore(NextResponse.json({
     film: {
       ...film,
       can_edit: isAdmin(member),
       can_delete:
         film.added_by === member.user_id || isAdmin(member),
     },
-  });
+  }));
 }
 
 // 编辑电影资料：仅 Admin 和 Owner
@@ -75,27 +78,27 @@ export async function PATCH(req: NextRequest, context: Context) {
   const member = await currentMember(req);
 
   if (!member) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "请先进入俱乐部。" },
       { status: 401 }
-    );
+    ));
   }
 
   if (!isAdmin(member)) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "只有管理员和 Owner 可以编辑电影资料。" },
       { status: 403 }
-    );
+    ));
   }
 
   const { id } = await context.params;
   const film = await findFilm(id);
 
   if (!film) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "找不到这部电影。" },
       { status: 404 }
-    );
+    ));
   }
 
   try {
@@ -106,10 +109,10 @@ export async function PATCH(req: NextRequest, context: Context) {
       const title = String(body.title || "").trim().slice(0, 200);
 
       if (!title) {
-        return NextResponse.json(
+        return noStore(NextResponse.json(
           { error: "电影名称不能为空。" },
           { status: 400 }
-        );
+        ));
       }
 
       payload.title = title;
@@ -133,10 +136,10 @@ export async function PATCH(req: NextRequest, context: Context) {
       payload.runtime = body.runtime ? Number(body.runtime) : null;
 
     if (Object.keys(payload).length === 0) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "没有提供需要修改的资料。" },
         { status: 400 }
-      );
+      ));
     }
 
     const { data, error } = await supabaseAdmin()
@@ -148,27 +151,30 @@ export async function PATCH(req: NextRequest, context: Context) {
 
     if (error) {
       if (error.code === "23505") {
-        return NextResponse.json(
+        return noStore(NextResponse.json(
           { error: "另一部电影已经使用了这个 TMDB ID。" },
           { status: 409 }
-        );
+        ));
       }
 
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return noStore(NextResponse.json({ error: error.message }, { status: 500 }));
     }
 
-    return NextResponse.json({
+    // 列表缓存失效，首页立刻反映这次修改
+    cacheDeleteByPrefix("films:");
+
+    return noStore(NextResponse.json({
       film: {
         ...data,
         can_edit: true,
         can_delete: true,
       },
-    });
+    }));
   } catch {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "电影资料格式不正确。" },
       { status: 400 }
-    );
+    ));
   }
 }
 
@@ -177,30 +183,30 @@ export async function DELETE(req: NextRequest, context: Context) {
   const member = await currentMember(req);
 
   if (!member) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "请先进入俱乐部。" },
       { status: 401 }
-    );
+    ));
   }
 
   const { id } = await context.params;
   const film = await findFilm(id);
 
   if (!film) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "找不到这部电影。" },
       { status: 404 }
-    );
+    ));
   }
 
   const allowed =
     film.added_by === member.user_id || isAdmin(member);
 
   if (!allowed) {
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "你只能删除自己添加的电影。" },
       { status: 403 }
-    );
+    ));
   }
 
   const { error } = await supabaseAdmin()
@@ -209,8 +215,11 @@ export async function DELETE(req: NextRequest, context: Context) {
     .eq("id", id);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStore(NextResponse.json({ error: error.message }, { status: 500 }));
   }
 
-  return NextResponse.json({ success: true });
+  // 列表缓存失效
+  cacheDeleteByPrefix("films:");
+
+  return noStore(NextResponse.json({ success: true }));
 }

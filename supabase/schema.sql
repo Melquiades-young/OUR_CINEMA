@@ -148,3 +148,89 @@ grant insert, update, delete on public.ratings, public.watch_records to authenti
 grant insert on public.votes, public.vote_responses, public.screenings, public.comments to authenticated;
 
 -- Initial owner is assigned by the setup API after the first successful entry.
+
+-- ============================================================
+-- 后期新增的表（评论、点赞、收藏、通知、成员会话）
+-- 这些表在代码里已经使用，但早期 schema 里没有建表语句，
+-- 这里补齐，并把常用查询列加上索引。
+-- ============================================================
+
+create table if not exists public.member_sessions (
+  auth_uid uuid primary key references auth.users(id) on delete cascade,
+  user_id uuid not null references public.members(user_id) on delete cascade,
+  nickname text not null check (char_length(nickname) between 1 and 32),
+  role text not null default 'member' check (role in ('owner','admin','member')),
+  active boolean not null default true,
+  avatar_url text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.favorites (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.members(user_id) on delete cascade,
+  film_id uuid not null references public.films(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique(user_id, film_id)
+);
+
+create table if not exists public.rating_likes (
+  id uuid primary key default gen_random_uuid(),
+  rating_id uuid not null references public.ratings(id) on delete cascade,
+  user_id uuid not null references public.members(user_id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique(rating_id, user_id)
+);
+
+create table if not exists public.rating_comments (
+  id uuid primary key default gen_random_uuid(),
+  rating_id uuid not null references public.ratings(id) on delete cascade,
+  user_id uuid not null references public.members(user_id) on delete cascade,
+  parent_id uuid references public.rating_comments(id) on delete cascade,
+  content text not null check (char_length(content) between 1 and 5000),
+  is_deleted boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  recipient_user_id uuid not null references public.members(user_id) on delete cascade,
+  actor_user_id uuid not null references public.members(user_id) on delete cascade,
+  type text not null check (type in ('like','comment','reply')),
+  rating_id uuid references public.ratings(id) on delete cascade,
+  comment_id uuid references public.rating_comments(id) on delete cascade,
+  is_read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+-- 索引：这几张表在「个人主页 / 详情页 / 通知」里都是高频查询
+create index if not exists idx_favorites_user_film on public.favorites(user_id, film_id);
+create index if not exists idx_favorites_film on public.favorites(film_id);
+create index if not exists idx_rating_likes_rating on public.rating_likes(rating_id, created_at desc);
+create index if not exists idx_rating_likes_user on public.rating_likes(user_id);
+create index if not exists idx_rating_comments_rating on public.rating_comments(rating_id, created_at);
+create index if not exists idx_rating_comments_parent on public.rating_comments(parent_id);
+create index if not exists idx_notifications_recipient on public.notifications(recipient_user_id, is_read, created_at desc);
+create index if not exists idx_ratings_film on public.ratings(film_id, updated_at desc);
+create index if not exists idx_ratings_user on public.ratings(user_id, updated_at desc);
+create index if not exists idx_films_added_by on public.films(added_by, created_at desc);
+
+alter table public.member_sessions enable row level security;
+alter table public.favorites enable row level security;
+alter table public.rating_likes enable row level security;
+alter table public.rating_comments enable row level security;
+alter table public.notifications enable row level security;
+
+create policy "members can read own session" on public.member_sessions for select to authenticated using (public.is_active_member());
+create policy "members can read own favorites" on public.favorites for select to authenticated using (public.is_active_member() and user_id = auth.uid());
+create policy "members can manage own favorites" on public.favorites for all to authenticated using (public.is_active_member() and user_id = auth.uid()) with check (public.is_active_member() and user_id = auth.uid());
+create policy "members can read rating likes" on public.rating_likes for select to authenticated using (public.is_active_member());
+create policy "members can manage own rating likes" on public.rating_likes for all to authenticated using (public.is_active_member() and user_id = auth.uid()) with check (public.is_active_member() and user_id = auth.uid());
+create policy "members can read rating comments" on public.rating_comments for select to authenticated using (public.is_active_member());
+create policy "members can manage own rating comments" on public.rating_comments for all to authenticated using (public.is_active_member() and user_id = auth.uid()) with check (public.is_active_member() and user_id = auth.uid());
+create policy "members can read own notifications" on public.notifications for select to authenticated using (public.is_active_member() and recipient_user_id = auth.uid());
+create policy "members can update own notifications" on public.notifications for update to authenticated using (public.is_active_member() and recipient_user_id = auth.uid()) with check (public.is_active_member() and recipient_user_id = auth.uid());
+
+grant select on public.member_sessions, public.favorites, public.rating_likes, public.rating_comments, public.notifications to authenticated;
+grant insert, delete on public.favorites, public.rating_likes to authenticated;
+grant insert on public.rating_comments, public.notifications to authenticated;
+grant update on public.rating_comments, public.notifications to authenticated;

@@ -1438,11 +1438,33 @@ th {
 }
 
 .review-like-button:disabled {
-  opacity: 0.5;
+  opacity: 1;
   cursor: default;
 }
 
 .review-date {
   flex-shrink: 0;
   margin: 0;
+}
+/* 收藏按钮：已收藏时直接用强调色，避免依赖文字才能判断状态 */
+.favorite-button.is-favorite {
+  color: var(--accent2, #a65d62);
+  border-color: color-mix(in srgb, var(--accent2, #a65d62) 55%, var(--border));
+}
+
+.favorite-button {
+  transition: color .15s ease, border-color .15s ease, opacity .15s ease;
+}
+
+/* 点赞按钮：点击立刻有反馈，不需要等待网络 */
+.review-like-button {
+  transition: color .12s ease, transform .12s ease;
+}
+
+.review-like-button:active {
+  transform: scale(0.9);
+}
+
+.review-like-button.liked {
+  color: #a65d62;
 }

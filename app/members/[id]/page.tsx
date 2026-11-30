@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Film, Heart, BookOpen } from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
+import { apiFetch, usePrimeAuthToken } from "@/lib/auth-client";
 
 const imageBase =
   process.env.NEXT_PUBLIC_TMDB_IMAGE_BASE ||
@@ -54,6 +55,11 @@ type ProfileData = {
     avatar_url: string | null;
     bio: string | null;
   };
+  current_user: {
+    user_id: string;
+    nickname: string;
+    avatar_url: string | null;
+  };
   reviews: Review[];
   contributions: FilmItem[];
   contribution_count: number;
@@ -72,6 +78,23 @@ function formatDate(value: string) {
   });
 }
 
+/**
+ * 个人主页缓存：memberId -> 数据。
+ *
+ * 之前每次点赞都会重新请求整页数据（profile + 影评 + 全部点赞 + 贡献 + 收藏，
+ * 服务端还要重新验一次 token），所以点完爱心要等一两秒才变。
+ * 现在点赞改成「本地乐观更新 + 只回写这一条」，只有切换成员或强制刷新才走网络。
+ */
+const PROFILE_TTL_MS = 60_000;
+
+const profileCache = new Map<
+  string,
+  { data: ProfileData; at: number; currentUserId: string }
+>();
+
+// 正在进行的个人主页请求
+const profileRequests = new Map<string, Promise<ProfileFetchResult>>();
+
 type ProfileFetchResult = {
   status: number;
   ok: boolean;
@@ -82,13 +105,105 @@ type ProfileFetchResult = {
   };
 };
 
-// 正在进行的个人主页请求
-const profileRequests = new Map<
-  string,
-  Promise<ProfileFetchResult>
->();
+const PROFILE_STORAGE_KEY = "oc-profile-cache-v2";
 
-function fetchProfileOnce(memberId: string) {
+type StoredProfile = {
+  data: ProfileData;
+  at: number;
+  currentUserId: string;
+};
+
+/** 把最近看过的个人主页存到 sessionStorage：刷新后立刻有内容，不闪白屏 */
+function readStoredProfiles(): Record<string, StoredProfile> {
+  if (typeof window === "undefined") return {};
+
+  try {
+    const raw = window.sessionStorage.getItem(PROFILE_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, StoredProfile>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredProfiles(memberId: string, entry: StoredProfile) {
+  if (typeof window === "undefined") return;
+
+  try {
+    const all = readStoredProfiles();
+
+    all[memberId] = entry;
+
+    // 只保留最近 10 个，避免无限增长
+    const keys = Object.keys(all);
+
+    if (keys.length > 10) {
+      keys
+        .sort((a, b) => all[b].at - all[a].at)
+        .slice(10)
+        .forEach((k) => delete all[k]);
+    }
+
+    window.sessionStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // 存储不可用时忽略
+  }
+}
+
+function cachedProfile(memberId: string): ProfileData | null {
+  const hit = profileCache.get(memberId);
+
+  if (hit) {
+    if (Date.now() - hit.at > PROFILE_TTL_MS) return null;
+    return hit.data;
+  }
+
+  // 内存没有，但本次会话里看过：从 sessionStorage 取
+  const stored = readStoredProfiles()[memberId];
+
+  if (!stored) return null;
+  if (Date.now() - stored.at > PROFILE_TTL_MS) return null;
+
+  profileCache.set(memberId, {
+    data: stored.data,
+    at: stored.at,
+    currentUserId: stored.currentUserId,
+  });
+
+  return stored.data;
+}
+
+function setProfileCache(memberId: string, data: ProfileData, currentUserId: string) {
+  const entry = {
+    data,
+    at: Date.now(),
+    currentUserId,
+  };
+
+  profileCache.set(memberId, entry);
+
+  writeStoredProfiles(memberId, entry);
+
+  return data;
+}
+
+/** 让某个成员的主页缓存失效 */
+function dropProfileCache(memberId: string) {
+  profileCache.delete(memberId);
+}
+
+function fetchProfileOnce(memberId: string, force = false) {
+  if (!force) {
+    const cached = profileCache.get(memberId);
+
+    if (cached && Date.now() - cached.at < PROFILE_TTL_MS) {
+      return Promise.resolve<ProfileFetchResult>({
+        status: 200,
+        ok: true,
+        body: cached.data as unknown as ProfileFetchResult["body"],
+      });
+    }
+  }
+
   const existing = profileRequests.get(memberId);
 
   if (existing) {
@@ -96,25 +211,8 @@ function fetchProfileOnce(memberId: string) {
   }
 
   const request = (async (): Promise<ProfileFetchResult> => {
-    const supabase = supabaseBrowser();
-
-    const { data, error } = await supabase.auth.getSession();
-
-    if (error) throw error;
-
-    const token = data.session?.access_token;
-
-    if (!token) {
-      return { status: 0, ok: false, body: {} };
-    }
-
-    const response = await fetch(
-      `/api/members/${encodeURIComponent(memberId)}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
+    const response = await apiFetch(
+      `/api/members/${encodeURIComponent(memberId)}`
     );
 
     const body = await response.json();
@@ -128,19 +226,13 @@ function fetchProfileOnce(memberId: string) {
 
   profileRequests.set(memberId, request);
 
-  // 成功或失败后都清除请求记录
-  void request.then(
-    () => {
+  void request
+    .catch(() => undefined)
+    .finally(() => {
       if (profileRequests.get(memberId) === request) {
         profileRequests.delete(memberId);
       }
-    },
-    () => {
-      if (profileRequests.get(memberId) === request) {
-        profileRequests.delete(memberId);
-      }
-    }
-  );
+    });
 
   return request;
 }
@@ -150,6 +242,15 @@ export default function MemberPage() {
   const router = useRouter();
   const memberId = params.id;
 
+  // 进入页面就预热登录态，点赞时无需再等 getSession()
+  usePrimeAuthToken();
+
+  /**
+   * 命中缓存时直接用缓存渲染，不再先闪一个 LOADING 页。
+   *
+   * 注意：服务端渲染时 sessionStorage 不可用，所以服务端一定渲染 LOADING，
+   * 客户端首帧也必须是 LOADING，等挂载后再读缓存，避免水合不匹配。
+   */
   const [data, setData] = useState<ProfileData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -158,8 +259,21 @@ export default function MemberPage() {
   // 当前正在查看点赞成员名单的影评
 const [selectedLikers, setSelectedLikers] = useState<Review | null>(null);
 
+// 每篇影评独立维护点赞请求队列
+const likeQueueRef = useRef<
+  Record<
+    string,
+    {
+      desiredLiked: boolean;
+      serverLiked: boolean;
+      running: boolean;
+    }
+  >
+>({});
+
 // 当前正在处理点赞操作的影评 ID
-const [likingReviewId, setLikingReviewId] = useState<string | null>(null);
+// 点赞失败时的行内提示（不用 alert 打断操作）
+const [likeError, setLikeError] = useState("");
 
   const [showAllContributions, setShowAllContributions] = useState(false);
 const [showAllFavorites, setShowAllFavorites] = useState(false);
@@ -172,61 +286,88 @@ const [avatarPreview, setAvatarPreview] = useState("");
 const [savingProfile, setSavingProfile] = useState(false);
 const [editError, setEditError] = useState("");
 
+  // 当前成员自己的 user_id：用于点赞的乐观更新（判断是不是给自己点赞）
+  const currentUserIdRef = useRef("");
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-  let cancelled = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  async function loadProfile() {
-    setLoading(true);
-    setError("");
+  useEffect(() => {
+    let cancelled = false;
 
-    try {
-      const result = await fetchProfileOnce(memberId);
+    async function loadProfile() {
+      // 只有在浏览器里才读本地缓存（服务端渲染时没有 sessionStorage）
+      const cached =
+        typeof window !== "undefined" ? cachedProfile(memberId) : null;
 
-      if (cancelled) return;
+      // 有缓存：先用缓存渲染，再在后台静默刷新
+      if (cached) {
+  const cachedCurrentUserId =
+    profileCache.get(memberId)?.currentUserId || "";
 
-      if (result.status === 0) {
-        router.replace("/");
-        return;
+  currentUserIdRef.current = cachedCurrentUserId;
+
+  setData(cached);
+  setIsOwnProfile(cachedCurrentUserId === memberId);
+  setLoading(false);
+} else {
+        setLoading(true);
       }
 
-      if (result.status === 401 || result.status === 403) {
-        await supabaseBrowser().auth.signOut();
-        router.replace("/");
-        return;
-      }
+      setError("");
 
-      if (!result.ok) {
-        throw new Error(
-          result.body.error || "无法加载个人主页。"
-        );
-      }
+      try {
+        const result = await fetchProfileOnce(memberId, Boolean(cached));
 
-      setIsOwnProfile(
-        result.body.current_user_id === memberId
-      );
+        if (cancelled) return;
 
-      setData(result.body as ProfileData);
-    } catch (err) {
-      if (!cancelled) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "加载个人主页失败。"
-        );
-      }
-    } finally {
-      if (!cancelled) {
-        setLoading(false);
+        if (result.status === 0) {
+          router.replace("/");
+          return;
+        }
+
+        if (result.status === 401 || result.status === 403) {
+          await supabaseBrowser().auth.signOut();
+          router.replace("/");
+          return;
+        }
+
+        if (!result.ok) {
+          throw new Error(result.body.error || "无法加载个人主页。");
+        }
+
+        const payload = result.body as ProfileData;
+        const currentUserId = String(result.body.current_user_id || "");
+
+        currentUserIdRef.current = currentUserId;
+        setProfileCache(memberId, payload, currentUserId);
+
+        setIsOwnProfile(currentUserId === memberId);
+        setData(payload);
+      } catch (err) {
+        if (!cancelled && !cached) {
+          setError(
+            err instanceof Error ? err.message : "加载个人主页失败。"
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
-  }
 
-  loadProfile();
+    loadProfile();
 
-  return () => {
-    cancelled = true;
-  };
-}, [memberId, router]);
+    return () => {
+      cancelled = true;
+    };
+  }, [memberId, router]);
 
   function openEditProfile() {
   if (!data) return;
@@ -321,12 +462,8 @@ async function saveProfile() {
       avatarUrl = publicData.publicUrl;
     }
 
-    const response = await fetch(`/api/members/${memberId}`, {
+    const response = await apiFetch(`/api/members/${memberId}`, {
       method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
-      },
       body: JSON.stringify({
         nickname,
         bio,
@@ -340,11 +477,15 @@ async function saveProfile() {
       throw new Error(result.error || "保存失败。");
     }
 
-    setData((current) =>
-      current
-        ? { ...current, profile: result.profile }
-        : current
-    );
+    setData((current) => {
+      if (!current) return current;
+
+      const next = { ...current, profile: result.profile };
+
+      setProfileCache(memberId, next, currentUserIdRef.current);
+
+      return next;
+    });
 
     setEditOpen(false);
     setAvatarFile(null);
@@ -365,57 +506,166 @@ async function saveProfile() {
     );
   }
 
-  // 点赞或取消点赞
+  /**
+   * 点赞或取消点赞。
+   *
+   * 关键修复：以前点完要等 `/api/ratings/:id/likes` 再等一次整页 profile 刷新，
+   * 才会更新界面，所以爱心一直「慢半拍」，而且爱心和后面的头像组来自两次
+   * 不同的更新，会出现不一致。
+   *
+   * 现在的做法：
+   * 1. 点击当下同步更新「爱心 + 点赞数 + 头像组」，两者在同一次 setState 里完成；
+   * 2. 请求失败才回滚；
+   * 3. 不再重新拉整页数据。
+   */
+  
 async function toggleReviewLike(item: Review) {
-  if (likingReviewId) return;
+  const me = currentUserIdRef.current;
+const currentUser = data?.current_user;
 
-  setLikingReviewId(item.id);
+if (!me || !currentUser) return;
 
-  try {
-    const supabase = supabaseBrowser();
-    const { data: sessionData, error: sessionError } =
-      await supabase.auth.getSession();
+const currentUserNickname = currentUser.nickname;
+const currentUserAvatarUrl = currentUser.avatar_url;
 
-    if (sessionError) throw sessionError;
+  // 获取这篇影评自己的队列；首次点击时初始化服务器状态
+  const queue = likeQueueRef.current[item.id] ?? {
+    desiredLiked: item.liked_by_me,
+    serverLiked: item.liked_by_me,
+    running: false,
+  };
 
-    const token = sessionData.session?.access_token;
+  // 基于队列中的最新意图切换，而不是基于可能过期的 item
+  const nextLiked = !queue.desiredLiked;
+  queue.desiredLiked = nextLiked;
+  likeQueueRef.current[item.id] = queue;
 
-    if (!token) {
-      throw new Error("登录状态已失效，请重新登录。");
-    }
+  // 统一更新影评的点赞状态、数量和头像
+  function updateReviewLike(review: Review, liked: boolean): Review {
+    const countDifference =
+      Number(liked) - Number(review.liked_by_me);
 
-    const response = await fetch(
-      `/api/ratings/${item.id}/likes`,
-      {
-        method: item.liked_by_me ? "DELETE" : "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
+    let likers = review.likers;
 
-    const result = await response.json();
+    if (liked) {
+      const selfLiker = {
+        user_id: me,
+        nickname: currentUserNickname,
+        avatar_url: currentUserAvatarUrl,
+        created_at: new Date().toISOString(),
+      };
 
-    if (!response.ok) {
-      throw new Error(result.error || "点赞操作失败。");
-    }
-
-    // 重新获取个人主页数据，确保头像、数量和点赞状态同步
-    const refreshed = await fetchProfileOnce(memberId);
-
-    if (!refreshed.ok) {
-      throw new Error(
-        refreshed.body.error || "点赞成功，但刷新数据失败。"
+      likers = [
+        selfLiker,
+        ...review.likers.filter((liker) => liker.user_id !== me),
+      ];
+    } else {
+      likers = review.likers.filter(
+        (liker) => liker.user_id !== me
       );
     }
 
-    setData(refreshed.body as ProfileData);
+    return {
+      ...review,
+      liked_by_me: liked,
+      like_count: Math.max(
+        0,
+        review.like_count + countDifference
+      ),
+      likers,
+    };
+  }
+
+  // 立即更新页面上的影评
+  setData((current) => {
+    if (!current) return current;
+
+    const next = {
+      ...current,
+      reviews: current.reviews.map((review) =>
+        review.id === item.id
+          ? updateReviewLike(review, nextLiked)
+          : review
+      ),
+    };
+
+    setProfileCache(memberId, next, me);
+
+    return next;
+  });
+
+  // 如果点赞成员弹窗正显示这篇影评，也同步更新
+  setSelectedLikers((current) => {
+    if (!current || current.id !== item.id) return current;
+
+    return updateReviewLike(current, nextLiked);
+  });
+
+  // 已有请求正在执行：只更新最新意图，不并发发送请求
+  if (queue.running) return;
+
+  queue.running = true;
+
+  try {
+    // 只发送必要的请求，直到服务器状态追上用户最后一次点击
+    while (queue.serverLiked !== queue.desiredLiked) {
+      const targetLiked = queue.desiredLiked;
+
+      const response = await apiFetch(
+        `/api/ratings/${encodeURIComponent(item.id)}/likes`,
+        {
+          method: targetLiked ? "POST" : "DELETE",
+        }
+      );
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "点赞操作失败。");
+      }
+
+      // 当前请求成功，记录已经确认的服务器状态
+      queue.serverLiked = targetLiked;
+    }
   } catch (err) {
-    window.alert(
-      err instanceof Error ? err.message : "点赞操作失败。"
-    );
+    const message =
+      err instanceof Error ? err.message : "点赞操作失败。";
+
+    // 请求失败：放弃尚未完成的点击意图，恢复到服务器已确认的状态
+    queue.desiredLiked = queue.serverLiked;
+
+    if (mountedRef.current) {
+      setData((current) => {
+        if (!current) return current;
+
+        const next = {
+          ...current,
+          reviews: current.reviews.map((review) =>
+            review.id === item.id
+              ? updateReviewLike(review, queue.serverLiked)
+              : review
+          ),
+        };
+
+        setProfileCache(memberId, next, me);
+
+        return next;
+      });
+
+      setSelectedLikers((current) => {
+        if (!current || current.id !== item.id) return current;
+
+        return updateReviewLike(current, queue.serverLiked);
+      });
+
+      setLikeError(message);
+    }
   } finally {
-    setLikingReviewId(null);
+    queue.running = false;
+
+    // 只有状态已经同步，才清除这篇影评的队列
+    if (queue.serverLiked === queue.desiredLiked) {
+      delete likeQueueRef.current[item.id];
+    }
   }
 }
 
@@ -494,6 +744,17 @@ async function toggleReviewLike(item: Review) {
           </div>
         </div>
       </section>
+
+      {likeError && (
+        <div
+          className="notice"
+          role="status"
+          style={{ marginTop: 18, cursor: "pointer" }}
+          onClick={() => setLikeError("")}
+        >
+          {likeError}（点击关闭）
+        </div>
+      )}
 
       <section className="member-section">
         <div className="member-section-heading">
@@ -584,7 +845,6 @@ async function toggleReviewLike(item: Review) {
     type="button"
     className={`review-like-button ${item.liked_by_me ? "liked" : ""}`}
     onClick={() => toggleReviewLike(item)}
-    disabled={likingReviewId === item.id}
     aria-label={item.liked_by_me ? "取消点赞" : "点赞"}
     title={item.liked_by_me ? "取消点赞" : "点赞"}
   >

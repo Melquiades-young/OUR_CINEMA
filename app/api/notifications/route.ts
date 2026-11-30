@@ -3,16 +3,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+
 // 获取当前成员的通知列表
 export async function GET(req: NextRequest) {
   try {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -39,10 +41,10 @@ export async function GET(req: NextRequest) {
     const notifications = notificationsRes.data || [];
 
     if (notifications.length === 0) {
-      return NextResponse.json({
+      return noStore(NextResponse.json({
         notifications: [],
         unread_count: unreadRes.count || 0,
-      });
+      }));
     }
 
     // 收集需要查询的成员、影评和评论 ID
@@ -146,17 +148,17 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       notifications: result,
       unread_count: unreadRes.count || 0,
-    });
+    }));
   } catch (error) {
     console.error("Get notifications error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取通知失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -167,10 +169,10 @@ export async function PATCH(req: NextRequest) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const body = await req.json();
@@ -186,10 +188,10 @@ export async function PATCH(req: NextRequest) {
 
       if (error) throw error;
 
-      return NextResponse.json({
+      return noStore(NextResponse.json({
         success: true,
         marked_all: true,
-      });
+      }));
     }
 
     // 标记单条通知为已读
@@ -199,10 +201,10 @@ export async function PATCH(req: NextRequest) {
         : "";
 
     if (!notificationId) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少通知 ID。" },
         { status: 400 }
-      );
+      ));
     }
 
     const { error } = await admin
@@ -213,16 +215,16 @@ export async function PATCH(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       success: true,
       marked_all: false,
-    });
+    }));
   } catch (error) {
     console.error("Update notification error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "更新通知状态失败。" },
       { status: 500 }
-    );
+    ));
   }
 }

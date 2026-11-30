@@ -4,6 +4,9 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { notifyLike } from "@/lib/notifications";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+import { cacheDeleteByPrefix } from "@/lib/cache";
+
 type Context = {
   params: Promise<{ id: string }>;
 };
@@ -15,10 +18,10 @@ export async function GET(req: NextRequest, context: Context) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -32,10 +35,10 @@ export async function GET(req: NextRequest, context: Context) {
     if (ratingError) throw ratingError;
 
     if (!rating) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "找不到这篇影评。" },
         { status: 404 }
-      );
+      ));
     }
 
     const { data: likes, error: likesError } = await admin
@@ -86,20 +89,20 @@ export async function GET(req: NextRequest, context: Context) {
       };
     });
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       count: likers.length,
       liked_by_me: likers.some(
         (item) => item.user_id === member.user_id
       ),
       likers,
-    });
+    }));
   } catch (error) {
     console.error("Get rating likes error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取点赞信息失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -112,10 +115,10 @@ export async function POST(req: NextRequest, context: Context) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -129,10 +132,10 @@ export async function POST(req: NextRequest, context: Context) {
     if (ratingError) throw ratingError;
 
     if (!rating) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "找不到这篇影评。" },
         { status: 404 }
-      );
+      ));
     }
 
     const { data: newLike, error: likeError } = await admin
@@ -153,6 +156,8 @@ export async function POST(req: NextRequest, context: Context) {
     if (likeError) throw likeError;
 
     // 只有真正新增点赞时才发送通知
+    cacheDeleteByPrefix("profile:");
+
     if (newLike && rating.user_id !== member.user_id) {
       await notifyLike(
         rating.user_id,
@@ -161,17 +166,25 @@ export async function POST(req: NextRequest, context: Context) {
       );
     }
 
-    return NextResponse.json({
+    // 返回这次操作后的点赞信息，客户端无需再拉整页数据
+    const { count } = await admin
+      .from("rating_likes")
+      .select("id", { count: "exact", head: true })
+      .eq("rating_id", ratingId);
+
+    return noStore(NextResponse.json({
       success: true,
       liked: true,
-    });
+      count: count ?? 0,
+      liked_by_me: true,
+    }));
   } catch (error) {
     console.error("Like rating error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "点赞失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -182,10 +195,10 @@ export async function DELETE(req: NextRequest, context: Context) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -198,16 +211,25 @@ export async function DELETE(req: NextRequest, context: Context) {
 
     if (error) throw error;
 
-    return NextResponse.json({
+    cacheDeleteByPrefix("profile:");
+
+    const { count } = await admin
+      .from("rating_likes")
+      .select("id", { count: "exact", head: true })
+      .eq("rating_id", ratingId);
+
+    return noStore(NextResponse.json({
       success: true,
       liked: false,
-    });
+      count: count ?? 0,
+      liked_by_me: false,
+    }));
   } catch (error) {
     console.error("Unlike rating error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "取消点赞失败。" },
       { status: 500 }
-    );
+    ));
   }
 }

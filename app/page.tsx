@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Moon,
@@ -17,11 +17,16 @@ import {
 } from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
 import {
-  detailCache,
-  filmsStore,
+  clearAllCaches,
+  filmsAreFresh,
+  invalidateDetail,
+  loadFilms,
+  patchFilmsStore,
   prefetchDetail,
+  filmsStore,
   FILMS_CACHE_TTL_MS,
 } from "@/lib/films-cache";
+import { apiFetch, primeAuthToken, usePrimeAuthToken } from "@/lib/auth-client";
 import type { Film } from "@/lib/types";
 
 const imageBase =
@@ -89,13 +94,224 @@ const emptyForm: FilmForm = {
   genres: [],
 };
 
+/**
+ * 电影网格 / 表格单独抽成 memo 组件。
+ *
+ * 原因：整个首页是一个大组件，返回的 JSX 在一次状态变化时会整体重新创建。
+ * 在「添加电影」弹窗里每敲一个字（tmdbQuery 变化），整片海报网格都会重渲染，
+ * 配合 100+ 张海报就会明显卡顿。抽出来以后，只有 films/filtered 真的变了才重渲染。
+ */
+const PosterGrid = memo(function PosterGrid({
+  films,
+  view,
+  onEdit,
+  onDelete,
+}: {
+  films: Film[];
+  view: "grid" | "table";
+  onEdit: (film: Film) => void;
+  onDelete: (film: Film) => void;
+}) {
+  if (view === "table") {
+    return (
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>電影</th>
+              <th>年份</th>
+              <th>導演</th>
+              <th>國家 / 地區</th>
+              <th>添加者</th>
+              <th>添加時間</th>
+              <th>管理</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {films.map((f) => (
+              <tr key={f.id}>
+                <td>
+                  <Link
+                    href={`/films/${f.id}`}
+                    onMouseEnter={() => prefetchDetail(String(f.id))}
+                    onTouchStart={() => prefetchDetail(String(f.id))}
+                    style={{ color: "inherit", textDecoration: "none" }}
+                  >
+                    {f.title}
+                  </Link>
+                </td>
+                <td>{f.year || "—"}</td>
+                <td>{f.director || "—"}</td>
+                <td>{f.country || "—"}</td>
+                <td>{f.added_by_nickname || "未知成员"}</td>
+                <td>{new Date(f.created_at).toLocaleDateString("zh-CN")}</td>
+
+                <td>
+                  {f.can_edit || f.can_delete ? (
+                    <div style={{ display: "flex", gap: 8 }}>
+                      {f.can_edit && (
+                        <button
+                          className="btn"
+                          onClick={() => onEdit(f)}
+                          title="編輯"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      )}
+
+                      {f.can_delete && (
+                        <button
+                          className="btn"
+                          onClick={() => onDelete(f)}
+                          title="刪除"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  return (
+    <div className="poster-grid">
+      {films.map((f) => (
+        <article className="film-card" key={f.id}>
+          <Link
+            href={`/films/${f.id}`}
+            onMouseEnter={() => prefetchDetail(String(f.id))}
+            onTouchStart={() => prefetchDetail(String(f.id))}
+            style={{
+              display: "block",
+              textDecoration: "none",
+              color: "inherit",
+            }}
+          >
+            <div className="poster">
+              {f.poster_path ? (
+                <img
+                  src={posterUrl(f.poster_path)}
+                  alt={f.title}
+                  loading="lazy"
+                  decoding="async"
+                />
+              ) : (
+                <div className="poster-placeholder">OC</div>
+              )}
+            </div>
+          </Link>
+
+          <Link
+            href={`/films/${f.id}`}
+            onMouseEnter={() => prefetchDetail(String(f.id))}
+            onTouchStart={() => prefetchDetail(String(f.id))}
+            style={{ textDecoration: "none", color: "inherit" }}
+          >
+            <div className="film-title" title={f.title}>
+              {f.title}
+            </div>
+          </Link>
+
+          <div className="film-meta">
+            {f.year || "年份未知"}
+            {f.country ? ` · ${f.country}` : ""}
+          </div>
+
+          {f.director && (
+            <div className="film-meta" style={{ marginTop: 4 }}>
+              導演：{f.director}
+            </div>
+          )}
+
+          {f.runtime && (
+            <div className="film-meta" style={{ marginTop: 4 }}>
+              {f.runtime} 分鐘
+            </div>
+          )}
+
+          <div
+            style={{
+              marginTop: 7,
+              fontFamily: "monospace",
+              fontSize: 10,
+              letterSpacing: "0.08em",
+              color: "var(--muted)",
+              opacity: 0.75,
+            }}
+          >
+            ADDED BY ·{" "}
+            {f.added_by ? (
+              <Link
+                href={`/members/${f.added_by}`}
+                className="member-name-link"
+              >
+                {f.added_by_nickname || "未知成员"}
+              </Link>
+            ) : (
+              "未知成员"
+            )}
+          </div>
+
+          {(f.can_edit || f.can_delete) && (
+            <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+              {f.can_edit && (
+                <button
+                  className="btn"
+                  style={{ flex: 1, justifyContent: "center" }}
+                  onClick={() => onEdit(f)}
+                  title="編輯電影"
+                >
+                  <Pencil size={14} />
+                  編輯
+                </button>
+              )}
+
+              {f.can_delete && (
+                <button
+                  className="btn"
+                  style={{ justifyContent: "center" }}
+                  onClick={() => onDelete(f)}
+                  title="刪除電影"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
+          )}
+        </article>
+      ))}
+    </div>
+  );
+});
+
 function posterUrl(path: string) {
   return path.startsWith("http") ? path : imageBase + path;
 }
 
 export default function Home() {
-  const [ready, setReady] = useState(false);
-  const [allowed, setAllowed] = useState(false);
+  /**
+   * 首屏状态：
+   * - hasCache：内存里有电影列表（页内来回切换时用）
+   * - hadSession：本地记得登录过（整页刷新后也能直接进资料馆）
+   *
+   * 注意：服务端渲染时 localStorage 不可用，hadSession 只能是 false，
+   * 所以第一帧在服务端和客户端都是「未登录」状态，
+   * 等挂载后再根据本地记录切换，避免 React 水合不匹配（418 错误）。
+   */
+  const hasCache = filmsAreFresh(FILMS_CACHE_TTL_MS);
+  const [ready, setReady] = useState(hasCache);
+  const [allowed, setAllowed] = useState(hasCache);
+
+  usePrimeAuthToken();
 
   const [nickname, setNickname] = useState("");
   const [memberId, setMemberId] = useState("");
@@ -129,14 +345,11 @@ const [showNotifications, setShowNotifications] = useState(false);
   const [tmdbQuery, setTmdbQuery] = useState("");
   const [tmdbResults, setTmdbResults] = useState<TMDBResult[]>([]);
   const [tmdbBusy, setTmdbBusy] = useState(false);
+  const [tmdbError, setTmdbError] = useState("");
   const [selectedMovie, setSelectedMovie] = useState<number | null>(null);
 
   const supabase = useMemo(() => supabaseBrowser(), []);
 
-  // films 一有變化就同步到共用快取
-  useEffect(() => {
-    filmsStore.list = films;
-  }, [films]);
 
   // 初始化主題、昵稱和登入狀態
   useEffect(() => {
@@ -155,21 +368,34 @@ const [showNotifications, setShowNotifications] = useState(false);
       try {
         const { data } = await supabase.auth.getSession();
 
+        primeAuthToken(data.session?.access_token);
+
         if (data.session?.user) {
+          // 之前已经确认过身份：先放行，身份信息在后台补齐
+          const hadSession =
+            window.localStorage.getItem("oc-session") === "1";
+
+          if (hasCache || hadSession) {
+            setAllowed(true);
+            setReady(true);
+          }
+
           const r = await fetch("/api/me", {
             headers: {
               Authorization: `Bearer ${data.session.access_token}`,
             },
+            cache: "no-store",
           });
 
           if (r.ok) {
-  const j = await r.json();
+            const j = await r.json();
 
-  setNickname(j.nickname || savedName || "");
-  setMemberId(j.user_id || "");
+            setNickname(j.nickname || savedName || "");
+            setMemberId(j.user_id || "");
+            setAllowed(true);
 
-  setAllowed(true);
-}
+            window.localStorage.setItem("oc-session", "1");
+          }
         }
       } catch (err) {
         console.error("初始化登入狀態失敗：", err);
@@ -183,7 +409,7 @@ const [showNotifications, setShowNotifications] = useState(false);
   // 只要處於已登入狀態（刷新頁面、手動登入、從詳情頁返回）就載入電影
   useEffect(() => {
     if (allowed) {
-      loadFilms();
+      void loadFilmsFromCache();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed]);
@@ -238,24 +464,35 @@ if (!data.session) {
       }
 
       localStorage.setItem("oc-nickname", j.nickname);
+      localStorage.setItem("oc-session", "1");
 
-// 重新获取当前登录成员的 ID
-const meResponse = await fetch("/api/me", {
-  headers: {
-    Authorization: `Bearer ${data.session?.access_token}`,
-  },
-});
+      // 登录成功后立刻预热 token，后续所有交互都不用再等鉴权
+      primeAuthToken(data.session?.access_token);
 
-if (meResponse.ok) {
-  const me = await meResponse.json();
-  setMemberId(me.user_id || "");
-} else {
-  setMemberId("");
-}
+      setNickname(j.nickname);
+      setPassInput("");
+      setAllowed(true); // 觸發 allowed effect 載入電影
 
-setNickname(j.nickname);
-setPassInput("");
-setAllowed(true); // 觸發 allowed effect 載入電影
+      // 身份信息和电影列表并行拉取
+      void Promise.allSettled([
+        fetch("/api/me", {
+          headers: {
+            Authorization: `Bearer ${data.session?.access_token}`,
+          },
+          cache: "no-store",
+        }).then(async (meResponse) => {
+          if (meResponse.ok) {
+            const me = await meResponse.json();
+            setMemberId(me.user_id || "");
+          } else {
+            setMemberId("");
+          }
+        }),
+        loadFilms({ force: true }).then((nextFilms) => {
+          setFilms(nextFilms);
+          setFilmsLoading(false);
+        }),
+      ]);
     } catch (err: unknown) {
       setMessage(err instanceof Error ? err.message : "進入失敗");
     } finally {
@@ -263,29 +500,12 @@ setAllowed(true); // 觸發 allowed effect 載入電影
     }
   }
 
-  // 獲取登入憑證
-  async function authHeaders(): Promise<Record<string, string>> {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      return {};
-    }
-
-    return {
-      Authorization: `Bearer ${session.access_token}`,
-    };
-  }
 
 
 // 加载通知列表
 async function loadNotifications() {
   try {
-    const response = await fetch("/api/notifications", {
-      headers: await authHeaders(),
-      cache: "no-store",
-    });
+    const response = await apiFetch("/api/notifications");
 
     if (!response.ok) {
       throw new Error("获取通知失败");
@@ -306,12 +526,8 @@ async function loadNotifications() {
 // 标记通知为已读
 async function markNotificationRead(notificationId: string) {
   try {
-    const response = await fetch("/api/notifications", {
+    const response = await apiFetch("/api/notifications", {
       method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        ...(await authHeaders()),
-      },
       body: JSON.stringify({
         notification_id: notificationId,
       }),
@@ -344,12 +560,8 @@ async function markNotificationRead(notificationId: string) {
 // 全部标记为已读
 async function markAllNotificationsRead() {
   try {
-    const response = await fetch("/api/notifications", {
+    const response = await apiFetch("/api/notifications", {
       method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        ...(await authHeaders()),
-      },
       body: JSON.stringify({
         mark_all: true,
       }),
@@ -370,98 +582,106 @@ async function markAllNotificationsRead() {
 }
 
   // 載入電影：有快取時背景刷新（不顯示 loading），沒快取才顯示載入畫面
-  async function loadFilms() {
-  const now = Date.now();
-  const cacheIsValid =
-    filmsStore.list.length > 0 &&
-    now - filmsStore.updatedAt < FILMS_CACHE_TTL_MS;
-
-  // 缓存仍有效，直接使用已有数据
-  if (cacheIsValid) {
-    setFilms(filmsStore.list);
-    setFilmsLoading(false);
-    return;
-  }
-
-  if (filmsStore.list.length === 0) {
-    setFilmsLoading(true);
-  }
-
-  try {
-    const r = await fetch("/api/films", {
-      headers: await authHeaders(),
-    });
-
-    if (r.status === 401 || r.status === 403) {
-      setAllowed(false);
-      setFilms([]);
-      setMessage("登入已失效，请重新进入俱乐部。");
+  async function loadFilmsFromCache() {
+    // 命中快取：立刻渲染，完全不显示 loading（从详情页/个人主页返回时就是「秒回」）
+    if (filmsAreFresh()) {
+      setFilms(filmsStore.list);
+      setFilmsLoading(false);
       return;
     }
 
-    if (!r.ok) {
-      throw new Error("电影库加载失败");
+    if (filmsStore.list.length === 0) {
+      setFilmsLoading(true);
     }
 
-    const j = await r.json();
-    const nextFilms = j.films || [];
+    try {
+      const nextFilms = await loadFilms();
 
-    // 更新页面和模块级缓存
-    filmsStore.list = nextFilms;
-    filmsStore.updatedAt = Date.now();
+      setFilms(nextFilms);
+      setMessage("");
+    } catch (err) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        setAllowed(false);
+        setFilms([]);
+        setMessage("登入已失效，请重新进入俱乐部。");
+        return;
+      }
 
-    setFilms(nextFilms);
-    setMessage("");
-  } catch (err) {
-    console.error("加载电影库失败：", err);
-    setMessage("电影库加载失败，请刷新页面重试。");
-  } finally {
-    setFilmsLoading(false);
+      console.error("加载电影库失败：", err);
+
+      // 有旧数据就不要打断浏览，只提示刷新失败
+      if (filmsStore.list.length === 0) {
+        setMessage("电影库加载失败，请刷新页面重试。");
+      }
+    } finally {
+      setFilmsLoading(false);
+    }
   }
-}
 
-  // TMDB 搜索：輸入停止 350ms 後自動搜索
+  // 重新拉取全量列表（新增 / 编辑 / 删除后使用）
+  async function reloadFilms() {
+    try {
+      const nextFilms = await loadFilms({ force: true });
+      setFilms(nextFilms);
+    } catch (err) {
+      console.error("刷新电影库失败：", err);
+    }
+  }
+
+  // TMDB 搜索：輸入停止 320ms 後自動搜索
   useEffect(() => {
     const keyword = tmdbQuery.trim();
 
     if (!showAdd || !keyword) {
       setTmdbResults([]);
       setTmdbBusy(false);
+      setTmdbError("");
       return;
     }
 
     let cancelled = false;
+    const controller = new AbortController();
+
+    setTmdbBusy(true);
+    setTmdbError("");
 
     const timer = window.setTimeout(async () => {
-      setTmdbBusy(true);
-
       try {
         const r = await fetch(
-          `/api/tmdb/search?query=${encodeURIComponent(keyword)}`
+          `/api/tmdb/search?query=${encodeURIComponent(keyword)}`,
+          { signal: controller.signal, cache: "no-store" }
         );
 
         const j = await r.json();
 
+        if (cancelled) return;
+
         if (!r.ok) {
-          throw new Error(j.error || "TMDB 搜索失敗");
+          // 关键修复：以前这里把错误吞掉了，界面看起来就是「完全没反应」
+          setTmdbResults([]);
+          setTmdbError(j.error || `TMDB 搜索失敗（${r.status}）`);
+          return;
         }
 
-        if (!cancelled) {
-          setTmdbResults(j.results || []);
-        }
-      } catch {
-        if (!cancelled) {
-          setTmdbResults([]);
-        }
+        setTmdbResults(j.results || []);
+        setTmdbError(
+          (j.results || []).length === 0 ? "沒有找到匹配的電影。" : ""
+        );
+      } catch (err) {
+        if (cancelled || (err as Error).name === "AbortError") return;
+
+        setTmdbResults([]);
+        setTmdbError("TMDB 搜索失敗，請檢查網絡或稍後重試。");
       } finally {
         if (!cancelled) {
           setTmdbBusy(false);
         }
       }
-    }, 350);
+    }, 320);
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [tmdbQuery, showAdd]);
@@ -472,7 +692,9 @@ async function markAllNotificationsRead() {
     setMessage("");
 
     try {
-      const r = await fetch(`/api/tmdb/movie/${movie.id}`);
+      const r = await fetch(`/api/tmdb/movie/${movie.id}`, {
+        cache: "no-store",
+      });
       const j = await r.json();
 
       if (!r.ok) {
@@ -511,6 +733,7 @@ async function markAllNotificationsRead() {
     setForm(emptyForm);
     setTmdbQuery("");
     setTmdbResults([]);
+    setTmdbError("");
     setMessage("");
     setShowAdd(true);
   }
@@ -545,6 +768,7 @@ async function markAllNotificationsRead() {
     setForm(emptyForm);
     setTmdbQuery("");
     setTmdbResults([]);
+    setTmdbError("");
     setMessage("");
   }
 
@@ -566,14 +790,13 @@ async function markAllNotificationsRead() {
 
       const target = editingFilm;
 
-      const r = await fetch(target ? `/api/films/${target.id}` : "/api/films", {
-        method: target ? "PATCH" : "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(await authHeaders()),
-        },
-        body: JSON.stringify(payload),
-      });
+      const r = await apiFetch(
+        target ? `/api/films/${target.id}` : "/api/films",
+        {
+          method: target ? "PATCH" : "POST",
+          body: JSON.stringify(payload),
+        }
+      );
 
       const j = await r.json();
 
@@ -583,13 +806,15 @@ async function markAllNotificationsRead() {
 
       if (target) {
         // 電影資料已改動，讓該電影的詳情快取失效
-        detailCache.delete(String(target.id));
+        invalidateDetail(target.id);
 
-        setFilms((current) =>
-          current.map((film) => (film.id === target.id ? j.film : film))
+        setFilms(
+          patchFilmsStore((current) =>
+            current.map((film) => (film.id === target.id ? j.film : film))
+          )
         );
       } else {
-        setFilms((current) => [j.film, ...current]);
+        setFilms(patchFilmsStore((current) => [j.film, ...current]));
       }
 
       closeModal();
@@ -611,9 +836,8 @@ async function markAllNotificationsRead() {
     setMessage("");
 
     try {
-      const r = await fetch(`/api/films/${film.id}`, {
+      const r = await apiFetch(`/api/films/${film.id}`, {
         method: "DELETE",
-        headers: await authHeaders(),
       });
 
       const j = await r.json();
@@ -622,8 +846,13 @@ async function markAllNotificationsRead() {
         throw new Error(j.error || "刪除失敗");
       }
 
-      detailCache.delete(String(film.id));
-      setFilms((current) => current.filter((item) => item.id !== film.id));
+      invalidateDetail(film.id);
+
+      setFilms(
+        patchFilmsStore((current) =>
+          current.filter((item) => item.id !== film.id)
+        )
+      );
     } catch (err: unknown) {
       setMessage(err instanceof Error ? err.message : "刪除失敗");
     }
@@ -643,9 +872,10 @@ async function markAllNotificationsRead() {
     await supabase.auth.signOut();
 
     localStorage.removeItem("oc-nickname");
+    localStorage.removeItem("oc-session");
 
-    filmsStore.list = [];
-    detailCache.clear();
+    clearAllCaches();
+    primeAuthToken(null);
 
     setAllowed(false);
     setFilms([]);
@@ -1067,181 +1297,13 @@ if (!ready) {
               : "沒有找到匹配的電影。"}
           </p>
         </div>
-      ) : view === "grid" ? (
-        <div className="poster-grid">
-          {filtered.map((f) => (
-            <article className="film-card" key={f.id}>
-              <Link
-                href={`/films/${f.id}`}
-                onMouseEnter={() => prefetchDetail(String(f.id))}
-                onTouchStart={() => prefetchDetail(String(f.id))}
-                style={{
-                  display: "block",
-                  textDecoration: "none",
-                  color: "inherit",
-                }}
-              >
-                <div className="poster">
-                  {f.poster_path ? (
-                    <img src={posterUrl(f.poster_path)} alt={f.title} />
-                  ) : (
-                    <div className="poster-placeholder">OC</div>
-                  )}
-                </div>
-              </Link>
-
-              <Link
-                href={`/films/${f.id}`}
-                onMouseEnter={() => prefetchDetail(String(f.id))}
-                onTouchStart={() => prefetchDetail(String(f.id))}
-                style={{ textDecoration: "none", color: "inherit" }}
-              >
-                <div className="film-title" title={f.title}>
-                  {f.title}
-                </div>
-              </Link>
-
-              <div className="film-meta">
-                {f.year || "年份未知"}
-                {f.country ? ` · ${f.country}` : ""}
-              </div>
-
-              {f.director && (
-                <div className="film-meta" style={{ marginTop: 4 }}>
-                  導演：{f.director}
-                </div>
-              )}
-
-              {f.runtime && (
-                <div className="film-meta" style={{ marginTop: 4 }}>
-                  {f.runtime} 分鐘
-                </div>
-              )}
-
-               <div
-                 style={{
-                    marginTop: 7,
-                    fontFamily: "monospace",
-                    fontSize: 10,
-                    letterSpacing: "0.08em",
-                    color: "var(--muted)",
-                    opacity: 0.75,
-                  }}
-                >
-                  ADDED BY ·{" "}
-                  {f.added_by ? (
-                     <Link
-                       href={`/members/${f.added_by}`}
-                       className="member-name-link"
-                     >
-                       {f.added_by_nickname || "未知成员"}
-                     </Link>
-                    ) : (
-                     "未知成员"
-                    )}
-              </div>
-
-              {(f.can_edit || f.can_delete) && (
-                <div
-                  style={{
-                    display: "flex",
-                    gap: 8,
-                    marginTop: 12,
-                  }}
-                >
-                  {f.can_edit && (
-                    <button
-                      className="btn"
-                      style={{ flex: 1, justifyContent: "center" }}
-                      onClick={() => openEdit(f)}
-                      title="編輯電影"
-                    >
-                      <Pencil size={14} />
-                      編輯
-                    </button>
-                  )}
-
-                  {f.can_delete && (
-                    <button
-                      className="btn"
-                      style={{ justifyContent: "center" }}
-                      onClick={() => deleteFilm(f)}
-                      title="刪除電影"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>電影</th>
-                <th>年份</th>
-                <th>導演</th>
-                <th>國家 / 地區</th>
-                <th>添加者</th>
-                <th>添加時間</th>
-                <th>管理</th>
-              </tr>
-            </thead>
-
-            <tbody>
-              {filtered.map((f) => (
-                <tr key={f.id}>
-                  <td>
-                    <Link
-                      href={`/films/${f.id}`}
-                      onMouseEnter={() => prefetchDetail(String(f.id))}
-                      onTouchStart={() => prefetchDetail(String(f.id))}
-                      style={{ color: "inherit", textDecoration: "none" }}
-                    >
-                      {f.title}
-                    </Link>
-                  </td>
-                  <td>{f.year || "—"}</td>
-                  <td>{f.director || "—"}</td>
-                  <td>{f.country || "—"}</td>
-                  <td>{f.added_by_nickname || "未知成员"}</td>
-                  <td>{new Date(f.created_at).toLocaleDateString("zh-CN")}</td>
-
-                  <td>
-                    {f.can_edit || f.can_delete ? (
-                      <div style={{ display: "flex", gap: 8 }}>
-                        {f.can_edit && (
-                          <button
-                            className="btn"
-                            onClick={() => openEdit(f)}
-                            title="編輯"
-                          >
-                            <Pencil size={14} />
-                          </button>
-                        )}
-
-                        {f.can_delete && (
-                          <button
-                            className="btn"
-                            onClick={() => deleteFilm(f)}
-                            title="刪除"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <PosterGrid
+          films={filtered}
+          view={view}
+          onEdit={openEdit}
+          onDelete={deleteFilm}
+        />
       )}
 
       <footer className="footer">
@@ -1301,7 +1363,7 @@ if (!ready) {
                   onChange={(e) => setTmdbQuery(e.target.value)}
                 />
 
-                {(tmdbBusy || tmdbResults.length > 0) && (
+                {(tmdbBusy || tmdbResults.length > 0 || tmdbError) && (
                   <div
                     style={{
                       position: "absolute",
@@ -1326,6 +1388,19 @@ if (!ready) {
                         }}
                       >
                         正在搜索 TMDB…
+                      </div>
+                    )}
+
+                    {!tmdbBusy && tmdbError && (
+                      <div
+                        style={{
+                          padding: 14,
+                          fontSize: 12,
+                          lineHeight: 1.7,
+                          color: "var(--muted)",
+                        }}
+                      >
+                        {tmdbError}
                       </div>
                     )}
 

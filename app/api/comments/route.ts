@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+
 async function currentMember(req: NextRequest) {
   return getMember(req);
 }
@@ -14,19 +16,19 @@ export async function GET(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const filmId = req.nextUrl.searchParams.get("film_id");
 
     if (!filmId) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少电影 ID。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -66,15 +68,15 @@ export async function GET(req: NextRequest) {
       can_manage: ["owner", "admin"].includes(member.role)
     }));
 
-    return NextResponse.json({ comments: result });
+    return noStore(NextResponse.json({ comments: result }));
 
   } catch (error) {
     console.error("Get comments error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -84,10 +86,10 @@ export async function POST(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const {
@@ -100,17 +102,17 @@ export async function POST(req: NextRequest) {
     const cleanBody = typeof body === "string" ? body.trim() : "";
 
     if (!film_id || !cleanBody) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请填写评论内容。" },
         { status: 400 }
-      );
+      ));
     }
 
     if (cleanBody.length > 5000) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评论不能超过 5000 个字符。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -124,10 +126,10 @@ export async function POST(req: NextRequest) {
     if (filmError) throw filmError;
 
     if (!film) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "电影不存在。" },
         { status: 404 }
-      );
+      ));
     }
 
     if (parent_id) {
@@ -140,10 +142,10 @@ export async function POST(req: NextRequest) {
       if (parentError) throw parentError;
 
       if (!parent || parent.film_id !== film_id) {
-        return NextResponse.json(
+        return noStore(NextResponse.json(
           { error: "回复的评论不存在或不属于这部电影。" },
           { status: 400 }
-        );
+        ));
       }
     }
 
@@ -161,7 +163,7 @@ export async function POST(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       ok: true,
       comment: {
         ...comment,
@@ -169,15 +171,15 @@ export async function POST(req: NextRequest) {
         is_mine: true,
         can_manage: ["owner", "admin"].includes(member.role)
       }
-    });
+    }));
 
   } catch (error) {
     console.error("Create comment error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "发布评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -187,28 +189,28 @@ export async function PATCH(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const { id, body, contains_spoilers } = await req.json();
 
     if (!id || typeof body !== "string" || !body.trim()) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请填写评论内容。" },
         { status: 400 }
-      );
+      ));
     }
 
     const cleanBody = body.trim();
 
     if (cleanBody.length > 5000) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评论不能超过 5000 个字符。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -222,19 +224,19 @@ export async function PATCH(req: NextRequest) {
     if (findError) throw findError;
 
     if (!existing) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评论不存在。" },
         { status: 404 }
-      );
+      ));
     }
 
     const canManage = ["owner", "admin"].includes(member.role);
 
     if (existing.user_id !== member.user_id && !canManage) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "你没有权限修改这条评论。" },
         { status: 403 }
-      );
+      ));
     }
 
     const { data: comment, error } = await admin
@@ -250,15 +252,15 @@ export async function PATCH(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({ ok: true, comment });
+    return noStore(NextResponse.json({ ok: true, comment }));
 
   } catch (error) {
     console.error("Update comment error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "修改评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -267,19 +269,19 @@ export async function DELETE(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const { id } = await req.json();
 
     if (!id) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少评论 ID。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -293,19 +295,19 @@ export async function DELETE(req: NextRequest) {
     if (findError) throw findError;
 
     if (!existing) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评论不存在。" },
         { status: 404 }
-      );
+      ));
     }
 
     const canManage = ["owner", "admin"].includes(member.role);
 
     if (existing.user_id !== member.user_id && !canManage) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "你没有权限删除这条评论。" },
         { status: 403 }
-      );
+      ));
     }
 
     const { error } = await admin
@@ -315,14 +317,14 @@ export async function DELETE(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({ ok: true });
+    return noStore(NextResponse.json({ ok: true }));
 
   } catch (error) {
     console.error("Delete comment error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "删除评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }

@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+
 async function currentMember(req: NextRequest) {
   return getMember(req);
 }
@@ -14,10 +16,10 @@ export async function GET(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "未登录或成员身份无效" },
         { status: 401 }
-      );
+      ));
     }
 
     const targetUserId =
@@ -61,13 +63,13 @@ export async function GET(req: NextRequest) {
         member.role === "owner",
     }));
 
-    return NextResponse.json({ records });
+    return noStore(NextResponse.json({ records }));
   } catch (error) {
     console.error("GET watch records error:", error);
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取观影记录失败" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -77,10 +79,10 @@ export async function POST(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "未登录或成员身份无效" },
         { status: 401 }
-      );
+      ));
     }
 
     const {
@@ -91,10 +93,10 @@ export async function POST(req: NextRequest) {
     } = await req.json();
 
     if (!film_id || typeof film_id !== "string") {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请选择一部电影" },
         { status: 400 }
-      );
+      ));
     }
 
     const watchedDate =
@@ -108,36 +110,36 @@ export async function POST(req: NextRequest) {
         .toISOString()
         .slice(0, 10) !== watchedDate
     ) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "观影日期格式不正确" },
         { status: 400 }
-      );
+      ));
     }
 
     if (
       is_group_screening !== undefined &&
       typeof is_group_screening !== "boolean"
     ) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "观影类型格式不正确" },
         { status: 400 }
-      );
+      ));
     }
 
     if (note !== undefined && note !== null && typeof note !== "string") {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "备注格式不正确" },
         { status: 400 }
-      );
+      ));
     }
 
     const cleanNote = note?.trim() || null;
 
     if (cleanNote && cleanNote.length > 2000) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "备注不能超过 2000 个字符" },
         { status: 400 }
-      );
+      ));
     }
 
     const { data, error } = await supabaseAdmin()
@@ -154,16 +156,16 @@ export async function POST(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       ok: true,
       record: data,
-    });
+    }));
   } catch (error) {
     console.error("POST watch records error:", error);
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "添加观影记录失败，请检查电影是否存在" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -173,19 +175,19 @@ export async function DELETE(req: NextRequest) {
     const member = await currentMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "未登录或成员身份无效" },
         { status: 401 }
-      );
+      ));
     }
 
     const { id } = await req.json();
 
     if (!id || typeof id !== "string") {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少观影记录 ID" },
         { status: 400 }
-      );
+      ));
     }
 
     const { data: record, error: findError } =
@@ -196,20 +198,20 @@ export async function DELETE(req: NextRequest) {
         .single();
 
     if (findError || !record) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "观影记录不存在" },
         { status: 404 }
-      );
+      ));
     }
 
     const isAdmin =
       member.role === "admin" || member.role === "owner";
 
     if (record.user_id !== member.user_id && !isAdmin) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "你没有权限删除这条记录" },
         { status: 403 }
-      );
+      ));
     }
 
     const { error } = await supabaseAdmin()
@@ -219,12 +221,12 @@ export async function DELETE(req: NextRequest) {
 
     if (error) throw error;
 
-    return NextResponse.json({ ok: true });
+    return noStore(NextResponse.json({ ok: true }));
   } catch (error) {
     console.error("DELETE watch records error:", error);
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "删除观影记录失败" },
       { status: 500 }
-    );
+    ));
   }
 }

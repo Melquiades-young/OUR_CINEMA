@@ -12,9 +12,10 @@ import {
   Heart,
   MessageCircle,
 } from "lucide-react";
-import { supabaseBrowser } from "@/lib/supabase-browser";
+import { apiFetch, getAccessToken, usePrimeAuthToken } from "@/lib/auth-client";
 import {
   detailCache,
+  detailInflight,
   filmsStore,
   type DetailFilm,
   type DetailPayload,
@@ -54,6 +55,9 @@ const imageBase =
 export default function FilmDetailPage() {
   const params = useParams();
   const filmId = params.id as string;
+
+  // 挂载时就预热登录态，后续点赞 / 收藏不用再等 getSession()
+  usePrimeAuthToken();
 
   // 先用快取渲染：優先用詳情快取，其次用列表頁已有的電影資料
   const [film, setFilm] = useState<DetailFilm | null>(() => {
@@ -145,10 +149,11 @@ const likeQueueRef = useRef<
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
 
-  const [isFavorite, setIsFavorite] = useState(
+   const [isFavorite, setIsFavorite] = useState(
   () => detailCache.get(filmId)?.is_favorite ?? false
 );
 
+// 有快取时不再显示 CHECKING；只有真的没有任何数据才需要等
 const [favoriteLoading, setFavoriteLoading] = useState(
   () => !detailCache.has(filmId)
 );
@@ -161,25 +166,17 @@ const favoriteTouched = useRef(false);
   // 用戶開始輸入後，背景刷新不再覆蓋他正在編輯的內容
   const formTouched = useRef(false);
 
-  const supabase = useMemo(() => supabaseBrowser(), []);
-
   const authHeaders = useCallback(async () => {
-    const { data } = await supabase.auth.getSession();
+    const token = await getAccessToken();
 
-  console.log("SESSION CHECK:", {
-    hasSession: !!data.session,
-    hasAccessToken: !!data.session?.access_token,
-    userId: data.session?.user?.id,
-  });
-
-    if (!data.session?.access_token) {
+    if (!token) {
       throw new Error("登录状态已失效，请重新进入俱乐部。");
     }
 
     return {
-      Authorization: `Bearer ${data.session.access_token}`,
+      Authorization: `Bearer ${token}`,
     };
-  }, [supabase]);
+  }, []);
 
   const applyDetail = useCallback((payload: DetailPayload) => {
   setFilm(payload.film);
@@ -206,17 +203,24 @@ const favoriteTouched = useRef(false);
 
   // 一次請求拿到電影 + 評分；背景刷新，不閃整頁
   const loadData = useCallback(async () => {
+    // 已经有一次详情请求在路上（例如鼠标移入时的预取），直接复用它
+    const running = detailInflight.get(filmId);
+
+    if (running) {
+      const payload = await running.catch(() => null);
+
+      if (payload) applyDetail(payload);
+
+      setFilmLoading(false);
+      setRatingsLoading(false);
+      setFavoriteLoading(false);
+
+      return;
+    }
+
     try {
-      const headers = await authHeaders();
-
-      console.log("AUTH HEADER CHECK:", {
-        hasAuthorization: !!headers.Authorization,
-        authorizationPrefix: headers.Authorization?.slice(0, 7),
-    });
-
-      const response = await fetch(
-        `/api/films/${encodeURIComponent(filmId)}/detail`,
-        { headers }
+      const response = await apiFetch(
+        `/api/films/${encodeURIComponent(filmId)}/detail`
       );
 
       const data = await response.json();
@@ -255,15 +259,9 @@ const loadInteraction = useCallback(
   }));
 
     try {
-      const headers = await authHeaders();
-
       const [likesResponse, commentsResponse] = await Promise.all([
-        fetch(`/api/ratings/${encodeURIComponent(ratingId)}/likes`, {
-          headers,
-        }),
-        fetch(`/api/ratings/${encodeURIComponent(ratingId)}/comments`, {
-          headers,
-        }),
+        apiFetch(`/api/ratings/${encodeURIComponent(ratingId)}/likes`),
+        apiFetch(`/api/ratings/${encodeURIComponent(ratingId)}/comments`),
       ]);
 
       const likesData = await likesResponse.json();
@@ -317,12 +315,7 @@ const loadComments = useCallback(
     }));
 
     try {
-      const res = await fetch(
-        `/api/ratings/${ratingId}/comments`,
-        {
-          headers: await authHeaders(),
-        }
-      );
+      const res = await apiFetch(`/api/ratings/${ratingId}/comments`);
 
       const data = await res.json();
 
@@ -357,14 +350,10 @@ const submitComment = async (ratingId: string) => {
   }));
 
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/ratings/${encodeURIComponent(ratingId)}/comments`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(await authHeaders()),
-        },
         body: JSON.stringify({
           content,
           parent_id: null,
@@ -421,14 +410,10 @@ const submitReply = async (
   }));
 
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/ratings/${encodeURIComponent(ratingId)}/comments`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(await authHeaders()),
-        },
         body: JSON.stringify({
           content,
           parent_id: parentId,
@@ -497,14 +482,10 @@ const deleteComment = async (
   }));
 
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/ratings/${encodeURIComponent(ratingId)}/comments`,
       {
         method: "DELETE",
-        headers: {
-          "Content-Type": "application/json",
-          ...(await authHeaders()),
-        },
         body: JSON.stringify({
           comment_id: commentId,
         }),
@@ -863,7 +844,7 @@ async function toggleRatingLike(ratingId: string) {
   queue.desiredLiked = nextLiked;
   likeQueueRef.current[ratingId] = queue;
 
-  // 立即更新界面，不等待服务器
+  // 立即更新界面，不等待服务器（同步更新，避免按钮状态和数字不同步）
   setInteractionData((previous) => {
     const item = previous[ratingId];
     if (!item) return previous;
@@ -893,13 +874,11 @@ async function toggleRatingLike(ratingId: string) {
   try {
     while (serverLiked !== queue.desiredLiked) {
       const targetLiked = queue.desiredLiked;
-      const headers = await authHeaders();
 
-      const response = await fetch(
+      const response = await apiFetch(
         `/api/ratings/${encodeURIComponent(ratingId)}/likes`,
         {
           method: targetLiked ? "POST" : "DELETE",
-          headers,
         }
       );
 
@@ -955,22 +934,25 @@ async function toggleRatingLike(ratingId: string) {
 }
 
 async function toggleFavorite() {
-  if (favoriteSaving || favoriteLoading) return;
+  if (favoriteSaving) return;
 
   const nextFavorite = !isFavorite;
 
+  // 先更新界面：用户点下去的那一刻图标就变，不等网络
+  favoriteTouched.current = true;
+  setIsFavorite(nextFavorite);
   setFavoriteSaving(true);
   setMessage("");
 
-  try {
-    const headers = await authHeaders();
+  const cache = detailCache.get(filmId);
 
-    const response = await fetch("/api/favorites", {
+  if (cache) {
+    detailCache.set(filmId, { ...cache, is_favorite: nextFavorite });
+  }
+
+  try {
+    const response = await apiFetch("/api/favorites", {
       method: nextFavorite ? "POST" : "DELETE",
-      headers: {
-        "Content-Type": "application/json",
-        ...headers,
-      },
       body: JSON.stringify({
         film_id: filmId,
       }),
@@ -981,23 +963,19 @@ async function toggleFavorite() {
     if (!response.ok) {
       throw new Error(data.error || "操作收藏失败。");
     }
+  } catch (error) {
+    // 失败则回滚到操作前的状态
+    setIsFavorite(!nextFavorite);
 
-    // 标记用户主动修改过收藏状态
-    favoriteTouched.current = true;
-
-    // 更新页面状态
-    setIsFavorite(nextFavorite);
-
-    // 同步更新详情缓存
-    const cached = detailCache.get(filmId);
-
-    if (cached) {
+    if (cache) {
       detailCache.set(filmId, {
-        ...cached,
-        is_favorite: nextFavorite,
+        ...cache,
+        is_favorite: Boolean(cache.is_favorite),
       });
     }
-  } catch (error) {
+
+    favoriteTouched.current = false;
+
     setMessage(
       error instanceof Error
         ? error.message
@@ -1037,14 +1015,8 @@ async function toggleFavorite() {
     setSaving(true);
 
     try {
-      const headers = await authHeaders();
-
-      const response = await fetch("/api/ratings", {
+      const response = await apiFetch("/api/ratings", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...headers,
-        },
         body: JSON.stringify({
           film_id: filmId,
           score: numericScore,
@@ -1220,43 +1192,36 @@ async function toggleFavorite() {
   )}
 </div>
 
- <button
-  type="button"
-  className="btn"
-  onClick={toggleFavorite}
-  disabled={favoriteLoading || favoriteSaving}
-  style={{
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 9,
-    marginTop: 22,
-    padding: "10px 16px",
-    fontSize: 12,
-    letterSpacing: "0.06em",
-    minWidth: 205,
-    minHeight: 40,
-    opacity: favoriteLoading || favoriteSaving ? 0.7 : 1,
-    transition: "opacity 0.2s ease",
-  }}
->
-  {favoriteLoading || favoriteSaving ? (
-    <span className="favorite-spinner" />
-  ) : (
-    <Bookmark
-      size={16}
-      fill={isFavorite ? "currentColor" : "none"}
-    />
-  )}
+{/* 收藏按钮：点击立即变色，只在真正发送请求时降一点透明度 */}
+        <button
+          type="button"
+          className={`btn favorite-button ${isFavorite ? "is-favorite" : ""}`}
+          onClick={toggleFavorite}
+          disabled={favoriteLoading}
+          aria-pressed={isFavorite}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 9,
+            marginTop: 22,
+            padding: "10px 16px",
+            fontSize: 12,
+            letterSpacing: "0.06em",
+            minWidth: 205,
+            minHeight: 40,
+            opacity: favoriteLoading ? 0.7 : favoriteSaving ? 0.85 : 1,
+            transition: "opacity .15s ease, color .15s ease",
+          }}
+        >
+          <Bookmark size={16} fill={isFavorite ? "currentColor" : "none"} />
 
-  {favoriteLoading
-    ? "CHECKING"
-    : favoriteSaving
-      ? "SAVING"
-      : isFavorite
-        ? "SAVED TO FAVORITES"
-        : "ADD TO FAVORITES"}
-</button>
+          {favoriteLoading
+            ? "CHECKING"
+            : isFavorite
+              ? "SAVED TO FAVORITES"
+              : "ADD TO FAVORITES"}
+        </button>
 
           {film.overview && (
             <div

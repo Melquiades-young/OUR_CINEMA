@@ -2,6 +2,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
+import { noStore } from "@/lib/api";
+
 import {
   notifyComment,
   notifyReply,
@@ -21,10 +23,10 @@ export async function GET(req: NextRequest, context: Context) {
     console.log("[COMMENTS TIMING] auth:", Date.now() - startTime, "ms");
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -45,10 +47,10 @@ export async function GET(req: NextRequest, context: Context) {
     );
 
     if (!rating) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "找不到这篇影评。" },
         { status: 404 }
-      );
+      ));
     }
 
     // 获取全部评论，按发表时间排序
@@ -114,17 +116,17 @@ export async function GET(req: NextRequest, context: Context) {
 };
     });
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
   comments: result,
   count: result.filter((comment) => !comment.is_deleted).length,
-});
+}));
   } catch (error) {
     console.error("Get rating comments error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "获取评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -138,10 +140,10 @@ export async function POST(req: NextRequest, context: Context) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const body = await req.json();
@@ -153,17 +155,17 @@ export async function POST(req: NextRequest, context: Context) {
         : null;
 
     if (!content) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评论内容不能为空。" },
         { status: 400 }
-      );
+      ));
     }
 
     if (content.length > 5000) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "评论不能超过 5000 个字符。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -178,10 +180,10 @@ export async function POST(req: NextRequest, context: Context) {
     if (ratingError) throw ratingError;
 
     if (!rating) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "找不到这篇影评。" },
         { status: 404 }
-      );
+      ));
     }
 
     // 如果是回复，确认父评论存在并取得作者 ID
@@ -198,10 +200,10 @@ export async function POST(req: NextRequest, context: Context) {
       if (parentError) throw parentError;
 
       if (!parent) {
-        return NextResponse.json(
+        return noStore(NextResponse.json(
           { error: "找不到要回复的评论。" },
           { status: 404 }
-        );
+        ));
       }
 
       parentUserId = parent.user_id;
@@ -248,7 +250,7 @@ export async function POST(req: NextRequest, context: Context) {
       );
     }
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       comment: {
         ...comment,
         nickname: member.nickname,
@@ -256,14 +258,14 @@ export async function POST(req: NextRequest, context: Context) {
         member_id: member.user_id,
         is_mine: true,
       },
-    });
+    }));
   } catch (error) {
     console.error("Create rating comment error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "发表评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }
 
@@ -274,10 +276,10 @@ export async function DELETE(req: NextRequest, context: Context) {
     const member = await getMember(req);
 
     if (!member) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "请先登录俱乐部。" },
         { status: 401 }
-      );
+      ));
     }
 
     const body = await req.json();
@@ -287,10 +289,10 @@ export async function DELETE(req: NextRequest, context: Context) {
         : "";
 
     if (!commentId) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "缺少评论 ID。" },
         { status: 400 }
-      );
+      ));
     }
 
     const admin = supabaseAdmin();
@@ -306,25 +308,25 @@ export async function DELETE(req: NextRequest, context: Context) {
     if (commentError) throw commentError;
 
     if (!comment) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "找不到这条评论。" },
         { status: 404 }
-      );
+      ));
     }
 
     // 只能删除自己发表的评论
     if (comment.user_id !== member.user_id) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "你只能删除自己发表的评论。" },
         { status: 403 }
-      );
+      ));
     }
 
     if (comment.is_deleted) {
-      return NextResponse.json({
+      return noStore(NextResponse.json({
         success: true,
         message: "这条评论已经删除。",
-      });
+      }));
     }
 
     // 软删除：保留评论记录和所有回复
@@ -336,16 +338,16 @@ export async function DELETE(req: NextRequest, context: Context) {
 
     if (updateError) throw updateError;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       success: true,
       message: "评论已删除。",
-    });
+    }));
   } catch (error) {
     console.error("Delete rating comment error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "删除评论失败。" },
       { status: 500 }
-    );
+    ));
   }
 }

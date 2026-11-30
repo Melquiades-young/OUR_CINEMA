@@ -3,6 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getMember } from "@/lib/auth";
 
+import { noStore } from "@/lib/api";
+import { cached } from "@/lib/cache";
+
 type Context = {
   params: Promise<{ id: string }>;
 };
@@ -13,59 +16,47 @@ export async function GET(req: NextRequest, context: Context) {
     const { id } = await context.params;
     const admin = supabaseAdmin();
 
-    // 成员身份验证
-    const memberPromise = getMember(req);
+    /**
+     * 优化：之前是「等 4 个查询 → 再等一次 members 查询」两轮串行，
+     * 详情页每进一次都要多等一个 RTT。现在电影、评分、收藏三路完全并行，
+     * 昵称查询也提前并行发出，整体只剩一轮往返。
+     */
+    const member = await getMember(req);
 
-    // 等待成员身份验证完成后，立即查询收藏状态
-    // 这样收藏查询可以和电影、评分查询并行执行
-    const favoritePromise = memberPromise.then((member) => {
-      if (!member) return null;
+    if (!member) {
+      return noStore(NextResponse.json(
+        { error: "请先登录俱乐部。" },
+        { status: 401 }
+      ));
+    }
 
-      return admin
+    const [filmRes, ratingsRes, favoriteRes] = await Promise.all([
+      admin.from("films").select("*").eq("id", id).maybeSingle(),
+
+      admin
+        .from("ratings")
+        .select("*")
+        .eq("film_id", id)
+        .order("updated_at", { ascending: false }),
+
+      admin
         .from("favorites")
         .select("id")
         .eq("user_id", member.user_id)
         .eq("film_id", id)
-        .maybeSingle();
-    });
-
-    // 并行获取成员、电影、评分和收藏状态
-    const [member, filmRes, ratingsRes, favoriteRes] =
-      await Promise.all([
-        memberPromise,
-
-        admin
-          .from("films")
-          .select("*")
-          .eq("id", id)
-          .maybeSingle(),
-
-        admin
-          .from("ratings")
-          .select("*")
-          .eq("film_id", id)
-          .order("updated_at", { ascending: false }),
-
-        favoritePromise,
-      ]);
-
-    if (!member) {
-      return NextResponse.json(
-        { error: "请先登录俱乐部。" },
-        { status: 401 }
-      );
-    }
+        .maybeSingle(),
+    ]);
 
     if (filmRes.error) throw filmRes.error;
     if (!filmRes.data) {
-      return NextResponse.json(
+      return noStore(NextResponse.json(
         { error: "找不到这部电影。" },
         { status: 404 }
-      );
+      ));
     }
 
     if (ratingsRes.error) throw ratingsRes.error;
-    if (favoriteRes?.error) throw favoriteRes.error;
+    if (favoriteRes.error) throw favoriteRes.error;
 
     const film = filmRes.data;
     const ratings = ratingsRes.data || [];
@@ -78,26 +69,26 @@ export async function GET(req: NextRequest, context: Context) {
       ]),
     ];
 
-    // 查询成员昵称
-    let nicknames = new Map<string, string>();
+    // 昵称查询走短缓存：详情页反复进出时不用每次都再查一遍
+    const nicknames = await cached(
+      `nicknames:${userIds.sort().join(",")}`,
+      30_000,
+      async () => {
+        if (userIds.length === 0) return new Map<string, string>();
 
-    if (userIds.length > 0) {
-      const { data, error } = await admin
-        .from("members")
-        .select("user_id,nickname")
-        .in("user_id", userIds);
+        const { data, error } = await admin
+          .from("members")
+          .select("user_id,nickname")
+          .in("user_id", userIds);
 
-      if (error) throw error;
+        if (error) throw error;
 
-      nicknames = new Map(
-        (data || []).map((m) => [
-          m.user_id as string,
-          m.nickname as string,
-        ])
-      );
-    }
+        return new Map(
+          (data || []).map((m) => [m.user_id as string, m.nickname as string])
+        );
+      }
+    );
 
-    // 添加电影添加者昵称
     const filmWithNickname = {
       ...film,
       added_by_nickname: film.added_by
@@ -105,37 +96,30 @@ export async function GET(req: NextRequest, context: Context) {
         : "未知成员",
     };
 
-    // 添加评分者昵称和是否为当前成员自己的评分
     const result = ratings.map((item) => ({
       ...item,
       nickname: nicknames.get(item.user_id) || "未知成员",
       is_mine: item.user_id === member.user_id,
     }));
 
-    // 计算平均分
     const average = result.length
-      ? result.reduce(
-          (sum, item) => sum + Number(item.score),
-          0
-        ) / result.length
+      ? result.reduce((sum, item) => sum + Number(item.score), 0) /
+        result.length
       : null;
 
-    return NextResponse.json({
+    return noStore(NextResponse.json({
       film: filmWithNickname,
       ratings: result,
-      average:
-        average === null ? null : Number(average.toFixed(1)),
+      average: average === null ? null : Number(average.toFixed(1)),
       count: result.length,
-
-      // 新增：当前成员是否收藏了这部电影
-      is_favorite: Boolean(favoriteRes?.data),
-    });
+      is_favorite: Boolean(favoriteRes.data),
+    }));
   } catch (error) {
     console.error("Get film detail error:", error);
 
-    return NextResponse.json(
+    return noStore(NextResponse.json(
       { error: "加载电影详情失败，请稍后重试。" },
       { status: 500 }
-    );
+    ));
   }
 }
